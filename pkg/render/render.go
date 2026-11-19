@@ -84,6 +84,7 @@ func Render(in Inputs) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rendering ContainerRuntimeConfig: %w", err)
 	}
+	res.add(renderRuntimeHandlers()...)
 	res.add(runtime.files...)
 	res.Warnings = append(res.Warnings, warnings...)
 

@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
 
 	"github.com/reuna-labs/aix-machine-config-operator/pkg/nodestate"
@@ -38,6 +39,14 @@ func (o *Operator) syncNode(ctx context.Context, name string) (time.Duration, er
 		return 0, nil
 	}
 	if _, ok := node.Labels[nodestate.RoleLabel]; !ok {
+		// Taint before labelling: the label is what marks the node as
+		// registered, so a failure here is retried rather than skipped. An
+		// administrator who removes the taint later is not overridden.
+		if !nodestate.HasTaint(node) {
+			if err := o.addAIXTaint(ctx, node.Name); err != nil {
+				return 0, err
+			}
+		}
 		klog.Infof("registering AIX node %s with role label %s", node.Name, nodestate.RoleLabel)
 		if err := o.patchNodeMeta(ctx, node.Name, map[string]interface{}{"labels": map[string]interface{}{nodestate.RoleLabel: ""}}); err != nil {
 			return 0, err
@@ -46,6 +55,23 @@ func (o *Operator) syncNode(ctx context.Context, name string) (time.Duration, er
 		node.Labels[nodestate.RoleLabel] = ""
 	}
 	return 0, o.releaseOrphanedCordon(ctx, node)
+}
+
+// addAIXTaint adds the AIX NoSchedule taint, keeping the node's other taints.
+func (o *Operator) addAIXTaint(ctx context.Context, name string) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		node, err := o.kube.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if nodestate.HasTaint(node) {
+			return nil
+		}
+		klog.Infof("tainting AIX node %s %s=%s:%s", name, nodestate.TaintKey, nodestate.TaintValue, corev1.TaintEffectNoSchedule)
+		node.Spec.Taints = append(node.Spec.Taints, nodestate.Taint())
+		_, err = o.kube.CoreV1().Nodes().Update(ctx, node, metav1.UpdateOptions{})
+		return err
+	})
 }
 
 // releaseOrphanedCordon uncordons a node AMCO cordoned that no pool manages

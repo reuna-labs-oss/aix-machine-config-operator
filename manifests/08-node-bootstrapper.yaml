@@ -1,0 +1,36 @@
+# The identity AIX kubelets bootstrap with. Like OpenShift's own
+# node-bootstrapper, it can only file certificate signing requests; AMCO
+# approves a request from it only for a node listed in aix-instances that
+# does not exist yet (pkg/operator/csr.go). Write the kubelet's bootstrap
+# kubeconfig with hack/node-bootstrap-kubeconfig.sh.
+#
+# The token is a join secret: anyone holding it can request a client
+# certificate for any listed, not-yet-joined name. Delete the Secret once
+# your nodes have joined; recreating it issues a new token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aix-node-bootstrapper
+  namespace: aix-machine-config-operator
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aix-node-bootstrapper-token
+  namespace: aix-machine-config-operator
+  annotations:
+    kubernetes.io/service-account.name: aix-node-bootstrapper
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: aix-node-bootstrapper
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:node-bootstrapper
+subjects:
+- kind: ServiceAccount
+  name: aix-node-bootstrapper
+  namespace: aix-machine-config-operator

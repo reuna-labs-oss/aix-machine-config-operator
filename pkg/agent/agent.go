@@ -46,6 +46,9 @@ type Agent struct {
 	Interval time.Duration
 	// Info is reported once at start-up (agent version, OS level).
 	Info map[string]string
+	// NoPullSecret turns off syncing the cluster pull secret to
+	// /var/lib/kubelet/config.json (see pullsecret.go).
+	NoPullSecret bool
 
 	queue workqueue.TypedRateLimitingInterface[string]
 	nodes cache.Indexer
@@ -103,6 +106,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			}
 		}
 	}()
+	if !a.NoPullSecret {
+		go a.pullSecretLoop(ctx, a.Interval)
+	}
 	klog.Infof("agent watching node %s", a.NodeName)
 	for {
 		key, quit := a.queue.Get()

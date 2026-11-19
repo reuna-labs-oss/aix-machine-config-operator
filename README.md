@@ -8,14 +8,26 @@ is: a separate operator that the stock MCO never interferes with, managing
 bring-your-own-host (BYOH) nodes.
 
 The AIX node stack it configures is
-[containerd-aix](https://github.com/reuna-labs/containerd-aix) and the coming
-AIX kubelet port. Other pieces of the stack (TopoLVM, Solo5 WPAR isolation,
-buildah, trivy) are independent of AMCO.
+[containerd-aix](https://github.com/reuna-labs/containerd-aix) and the AIX
+kubelet port (reuna-labs/kubernetes-aix). Other pieces of the stack (TopoLVM,
+Solo5 WPAR isolation, buildah, trivy) are independent of AMCO.
 
-> Status: early. The operator and the agent are covered by unit tests and an
-> offline render-and-apply test, and the agent cross-compiles for AIX. Neither
-> has run against a live cluster or on AIX hardware yet, and the kubelet port
-> it writes configuration for does not exist yet.
+AMCO also does what a node needs in order to join: it approves AIX kubelets'
+certificates, keeps non-AIX pods off AIX nodes and AIX pods within what AIX
+can enforce, and syncs the cluster pull secret. Nothing Red Hat ships is
+modified. See:
+
+* [docs/joining-aix-nodes.md](docs/joining-aix-nodes.md) for adding an AIX
+  LPAR to a cluster, step by step;
+* [docs/openshift-compatibility.md](docs/openshift-compatibility.md) for what
+  AMCO adds to the cluster, what works unchanged, what to expect, and the
+  support boundary (OpenShift 4.20 and 5.0).
+
+> Status: pre-pilot. The operator, the agent, the CSR approver and the
+> admission policy are covered by unit tests. The policy is also evaluated
+> with the kube-apiserver's own CEL engine (`hack/policy-check`), and the
+> agent cross-compiles for AIX. None of it has run end to end against a live
+> cluster on AIX hardware yet.
 
 ## How it works
 
@@ -48,11 +60,19 @@ buildah, trivy) are independent of AMCO.
     containerd is restarted.
   * **containerd drop-in** (`/etc/containerd/conf.d/50-amco.toml`):
     containerd is restarted.
+  * **Runtime handlers** (`/etc/containerd/conf.d/10-amco-runtimes.toml`,
+    `/etc/containerd/aix/aix-host.toml`): the `aix-wpar` and `aix-host`
+    handlers that the AIX RuntimeClasses name. containerd is restarted.
   * **Kubelet config** (`/etc/kubernetes/kubelet.conf`): the node is
     drained, then the kubelet is restarted.
 
   These follow the MCO's defaults for the RHCOS equivalents. Nothing needs a
-  reboot.
+  reboot. The cluster pull secret is synced separately, straight from
+  `openshift-config/pull-secret` to `/var/lib/kubelet/config.json`, so that
+  credentials never land in a rendered ConfigMap.
+* **Certificates**: AMCO approves an AIX kubelet's client and serving CSRs
+  when the node is listed in the `aix-instances` ConfigMap
+  (`pkg/operator/csr.go`, which describes the trust argument).
 * **Status** uses the MachineConfigPool vocabulary:
   * Conditions: `Updated`, `Updating`, `Degraded`, `RenderDegraded` and
     `NodeDegraded`.
@@ -140,7 +160,12 @@ code.
    * containerd-aix runs as the SRC subsystem `containerd`, and the kubelet as
      `kubelet`. Both names are in `pkg/rendered`.
    * `/etc/containerd/config.toml` imports `/etc/containerd/conf.d/*.toml`.
-   * The kubelet is started with `--config /etc/kubernetes/kubelet.conf`.
+   * The kubelet is started with `--config /etc/kubernetes/kubelet.conf`
+     (`hack/aix/install-kubelet.sh` does this).
+
+The full join procedure, including the kubelet's bootstrap credentials and
+seeding a node's configuration before its first start, is in
+[docs/joining-aix-nodes.md](docs/joining-aix-nodes.md).
 
 Existing files at managed paths are backed up as `<path>.amco-orig` and put
 back when AMCO stops managing the path.
@@ -227,8 +252,6 @@ Other gaps:
 * If a `KubeletConfig` or `ContainerRuntimeConfig` selects only AIX pools, the
   stock MCO marks it `Failure: could not find any MachineConfigPool`. AMCO
   still applies it.
-* No CSR approval for AIX kubelets yet. WMCO approves CSRs for its BYOH nodes;
-  AMCO will need the same once the kubelet port exists.
 * The kubelet kubeconfig and its CA are not rotated. Kubelet feature gates
   are not rendered.
 * AIX nodes don't get the `/etc/hosts` entry for

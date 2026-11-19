@@ -210,6 +210,31 @@ func TestRegistersAIXNodes(t *testing.T) {
 	}
 	assert.Contains(t, h.node("aix1").Labels, nodestate.RoleLabel)
 	assert.NotContains(t, h.node("linux1").Labels, nodestate.RoleLabel)
+	assert.True(t, nodestate.HasTaint(h.node("aix1")), "AIX node is tainted at registration")
+	assert.False(t, nodestate.HasTaint(h.node("linux1")), "Linux node is left alone")
+}
+
+func TestRegistrationKeepsExistingTaintsAndDoesNotReTaint(t *testing.T) {
+	aix := aixNode("aix1")
+	delete(aix.Labels, nodestate.RoleLabel)
+	other := corev1.Taint{Key: "example.com/maintenance", Effect: corev1.TaintEffectNoExecute}
+	aix.Spec.Taints = []corev1.Taint{other}
+	h := newHarness(t, aix)
+	_, err := h.op.syncNode(context.Background(), "aix1")
+	require.NoError(t, err)
+	h.refresh()
+	n := h.node("aix1")
+	assert.Len(t, n.Spec.Taints, 2)
+	assert.True(t, nodestate.HasTaint(n))
+
+	// Once registered, an administrator's removal of the taint stands.
+	n.Spec.Taints = []corev1.Taint{other}
+	_, err = h.op.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	h.refresh()
+	_, err = h.op.syncNode(context.Background(), "aix1")
+	require.NoError(t, err)
+	assert.False(t, nodestate.HasTaint(h.node("aix1")))
 }
 
 func TestRolloutDrainsOneNodeAtATime(t *testing.T) {

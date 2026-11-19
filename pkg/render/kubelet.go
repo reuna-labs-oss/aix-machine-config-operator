@@ -11,12 +11,14 @@ import (
 	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
 	ctrlcommon "github.com/openshift/machine-config-operator/pkg/controller/common"
 	kubeletconfig "github.com/openshift/machine-config-operator/pkg/controller/kubelet-config"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	kubeletconfigv1beta1 "k8s.io/kubelet/config/v1beta1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
+	"github.com/reuna-labs/aix-machine-config-operator/pkg/nodestate"
 	"github.com/reuna-labs/aix-machine-config-operator/pkg/rendered"
 	"github.com/reuna-labs/aix-machine-config-operator/pkg/upstream"
 )
@@ -47,6 +49,9 @@ func baseKubeletConfig(cc *mcfgv1.ControllerConfig) *kubeletconfigv1beta1.Kubele
 		NodeStatusReportFrequency: metav1.Duration{Duration: 5 * time.Minute},
 		ServerTLSBootstrap:        true,
 		CgroupsPerQOS:             ptr.To(false),
+		// Registered tainted, so nothing lands on the node before AMCO
+		// has registered it; see nodestate.Taint.
+		RegisterWithTaints: []corev1.Taint{nodestate.Taint()},
 	}
 }
 

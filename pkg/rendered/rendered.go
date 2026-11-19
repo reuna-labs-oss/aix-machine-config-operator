@@ -100,6 +100,7 @@ var (
 	managedPrefixes = []string{
 		"/etc/containerd/certs.d/",
 		"/etc/containerd/conf.d/",
+		"/etc/containerd/aix/",
 		"/var/ssl/certs/amco-",
 	}
 )

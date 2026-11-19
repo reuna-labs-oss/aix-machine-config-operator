@@ -31,6 +31,32 @@ const (
 	OSAIX = "aix"
 )
 
+// Taint keeps workloads that did not ask for AIX off AIX nodes, the way WMCO
+// taints Windows nodes os=Windows:NoSchedule. The AIX RuntimeClasses
+// tolerate it. The kubelet registers with it (registerWithTaints in the
+// rendered kubelet configuration) and the operator adds it when it registers
+// a node that came up without it.
+const (
+	TaintKey   = "os"
+	TaintValue = OSAIX
+)
+
+// Taint returns the AIX node taint.
+func Taint() corev1.Taint {
+	return corev1.Taint{Key: TaintKey, Value: TaintValue, Effect: corev1.TaintEffectNoSchedule}
+}
+
+// HasTaint reports whether node carries the AIX taint.
+func HasTaint(node *corev1.Node) bool {
+	t := Taint()
+	for _, have := range node.Spec.Taints {
+		if have.MatchTaint(&t) && have.Value == t.Value {
+			return true
+		}
+	}
+	return false
+}
+
 // Annotations.
 const (
 	// DesiredConfigAnnotation is written by the operator: the name of the

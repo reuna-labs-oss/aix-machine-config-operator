@@ -1,0 +1,22 @@
+# The AIX hosts allowed to join the cluster, the AIX counterpart of WMCO's
+# windows-instances ConfigMap. AMCO approves kubelet certificates only for
+# the names listed here.
+#
+#   key:   the node name (the host name in lower case, as the kubelet
+#          registers it, or its --hostname-override)
+#   value: the IP addresses and extra DNS names the node may put in its
+#          kubelet serving certificate, separated by commas or spaces.
+#          The node name itself is always allowed.
+#
+# Add a host with:
+#   oc -n aix-machine-config-operator patch configmap aix-instances \
+#     --type merge -p '{"data":{"aixprod01":"10.20.0.11"}}'
+#
+# Removing a host stops future approvals; it does not revoke certificates
+# already issued. Delete the Node object to remove the node.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aix-instances
+  namespace: aix-machine-config-operator
+data: {}

@@ -1,0 +1,203 @@
+//go:build ignore
+
+// Command policy-check evaluates manifests/12-aix-pod-admission-policy.yaml
+// with the kube-apiserver's own ValidatingAdmissionPolicy engine against a
+// table of OpenShift-shaped pods, without a cluster.
+//
+// AMCO does not vendor k8s.io/apiserver, so run it from a checkout that does,
+// for example openshift/machine-config-operator:
+//
+//	mkdir <mco>/zz-policy-check && cp hack/policy-check/main.go <mco>/zz-policy-check/
+//	(cd <mco> && go run ./zz-policy-check $PWD/manifests/12-aix-pod-admission-policy.yaml)
+//
+// Every case prints PASS or FAIL; the exit status is non-zero on any FAIL.
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"strings"
+
+	admissionv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/admission/plugin/cel"
+	"k8s.io/apiserver/pkg/admission/plugin/policy/validating"
+	"k8s.io/apiserver/pkg/admission/plugin/webhook/matchconditions"
+	celconfig "k8s.io/apiserver/pkg/apis/cel"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
+	"k8s.io/apiserver/pkg/cel/environment"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/yaml"
+)
+
+func compile(p *admissionv1.ValidatingAdmissionPolicy) validating.Validator {
+	opt := cel.OptionalVariableDeclarations{HasAuthorizer: true}
+	c, err := cel.NewCompositedCompiler(environment.MustBaseEnvSet(environment.DefaultCompatibilityVersion()))
+	if err != nil {
+		panic(err)
+	}
+	var vars []cel.NamedExpressionAccessor
+	for _, v := range p.Spec.Variables {
+		vars = append(vars, &validating.Variable{Name: v.Name, Expression: v.Expression})
+	}
+	c.CompileAndStoreVariables(vars, opt, environment.StoredExpressions)
+	var mcs []cel.ExpressionAccessor
+	for i := range p.Spec.MatchConditions {
+		mcs = append(mcs, (*matchconditions.MatchCondition)(&p.Spec.MatchConditions[i]))
+	}
+	matcher := matchconditions.NewMatcher(c.CompileCondition(mcs, opt, environment.StoredExpressions), p.Spec.FailurePolicy, "policy", "validate", p.Name)
+	var vals []cel.ExpressionAccessor
+	for _, v := range p.Spec.Validations {
+		vals = append(vals, &validating.ValidationCondition{Expression: v.Expression, Message: v.Message})
+	}
+	msgs := make([]cel.ExpressionAccessor, len(vals))
+	return validating.NewValidator(c.CompileCondition(vals, opt, environment.StoredExpressions), matcher, c.CompileCondition(nil, opt, environment.StoredExpressions), c.CompileCondition(msgs, cel.OptionalVariableDeclarations{}, environment.StoredExpressions), p.Spec.FailurePolicy, nil)
+}
+
+type tc struct {
+	name string
+	pod  *corev1.Pod
+	op   admission.Operation
+	sub  string
+	deny string // "" = allow
+}
+
+func base(rc string) *corev1.Pod {
+	p := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", Annotations: map[string]string{}},
+		Spec: corev1.PodSpec{
+			HostNetwork: true,
+			Containers: []corev1.Container{{Name: "c", Image: "x", SecurityContext: &corev1.SecurityContext{
+				RunAsUser: ptr.To[int64](1000680000), AllowPrivilegeEscalation: ptr.To(false),
+				Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			}}},
+			SecurityContext: &corev1.PodSecurityContext{FSGroup: ptr.To[int64](1000680000), SELinuxOptions: &corev1.SELinuxOptions{Level: "s0:c26,c15"}, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+		},
+	}
+	if rc != "" {
+		p.Spec.RuntimeClassName = ptr.To(rc)
+		p.Spec.NodeSelector = map[string]string{"kubernetes.io/os": "aix"}
+		p.Spec.Tolerations = []corev1.Toleration{{Key: "os", Operator: corev1.TolerationOpEqual, Value: "aix", Effect: corev1.TaintEffectNoSchedule}}
+		p.Annotations["openshift.io/scc"] = "aix-restricted"
+	}
+	return p
+}
+
+func mod(p *corev1.Pod, f func(*corev1.Pod)) *corev1.Pod { f(p); return p }
+
+func main() {
+	data, _ := os.ReadFile(os.Args[1])
+	docs := bytes.Split(data, []byte("\n---\n"))
+	var p admissionv1.ValidatingAdmissionPolicy
+	if err := yaml.UnmarshalStrict(docs[0], &p); err != nil {
+		panic(err)
+	}
+	v := compile(&p)
+	authz := authorizer.AuthorizerFunc(func(context.Context, authorizer.Attributes) (authorizer.Decision, string, error) {
+		return authorizer.DecisionAllow, "", nil
+	})
+	sc := func(p *corev1.Pod) *corev1.SecurityContext { return p.Spec.Containers[0].SecurityContext }
+	cases := []tc{
+		{name: "linux pod untouched", pod: base("")},
+		{name: "linux pod with privileged + no hostNetwork untouched", pod: mod(base(""), func(p *corev1.Pod) { p.Spec.HostNetwork = false; sc(p).Privileged = ptr.To(true) })},
+		{name: "openshift-shaped aix-wpar pod allowed (MCS level, RuntimeDefault)", pod: base("aix-wpar")},
+		{name: "aix-wpar pod with gid unset allowed", pod: base("aix-wpar")},
+		{name: "aix-restricted SCC on a Linux pod denied", pod: mod(base(""), func(p *corev1.Pod) { p.Spec.HostNetwork = true; p.Annotations["openshift.io/scc"] = "aix-restricted" }), deny: "aix-restricted SCC"},
+		{name: "nodeSelector aix without RuntimeClass denied", pod: mod(base(""), func(p *corev1.Pod) { p.Spec.NodeSelector = map[string]string{"kubernetes.io/os": "aix"} }), deny: "select or tolerate"},
+		{name: "toleration os=aix without RuntimeClass denied", pod: mod(base(""), func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: "os", Value: "aix", Operator: "Equal"}}
+		}), deny: "select or tolerate"},
+		{name: "Windows toleration os=Windows unaffected", pod: mod(base(""), func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: "os", Value: "Windows", Operator: "Equal"}}
+		})},
+		{name: "tolerate-everything Linux DaemonSet unaffected", pod: mod(base(""), func(p *corev1.Pod) { p.Spec.Tolerations = []corev1.Toleration{{Operator: "Exists"}} })},
+		{name: "aix without hostNetwork denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.HostNetwork = false }), deny: "hostNetwork"},
+		{name: "aix hostPID denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.HostPID = true }), deny: "hostPID"},
+		{name: "aix hostUsers false denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.HostUsers = ptr.To(false) }), deny: "hostUsers"},
+		{name: "aix hostUsers true allowed", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.HostUsers = ptr.To(true) })},
+		{name: "aix sysctls denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
+			p.Spec.SecurityContext.Sysctls = []corev1.Sysctl{{Name: "net.core.somaxconn", Value: "1"}}
+		}), deny: "sysctls"},
+		{name: "aix pod Localhost seccomp denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
+			p.Spec.SecurityContext.SeccompProfile = &corev1.SeccompProfile{Type: "Localhost", LocalhostProfile: ptr.To("x.json")}
+		}), deny: "Localhost"},
+		{name: "aix pod SELinux type denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.SecurityContext.SELinuxOptions.Type = "spc_t" }), deny: "SELinux"},
+		{name: "aix pod no securityContext at all allowed", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.SecurityContext = nil; p.Spec.Containers[0].SecurityContext = nil })},
+		{name: "aix privileged container denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { sc(p).Privileged = ptr.To(true) }), deny: "privileged"},
+		{name: "aix privileged=false allowed", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { sc(p).Privileged = ptr.To(false) })},
+		{name: "aix init container cap add denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
+			p.Spec.InitContainers = []corev1.Container{{Name: "i", Image: "x", SecurityContext: &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}}}}}
+		}), deny: "capabilities"},
+		{name: "aix procMount Unmasked denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { pm := corev1.UnmaskedProcMount; sc(p).ProcMount = &pm }), deny: "procMount"},
+		{name: "aix container AppArmor Localhost denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
+			sc(p).AppArmorProfile = &corev1.AppArmorProfile{Type: "Localhost", LocalhostProfile: ptr.To("p")}
+		}), deny: "Localhost"},
+		{name: "aix container SELinux level only allowed", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { sc(p).SELinuxOptions = &corev1.SELinuxOptions{Level: "s0:c1,c2"} })},
+		{name: "aix-host without runAsGroup denied", pod: base("aix-host"), deny: "runAsGroup"},
+		{name: "aix-host pod-level runAsGroup allowed", pod: mod(base("aix-host"), func(p *corev1.Pod) { p.Spec.SecurityContext.RunAsGroup = ptr.To[int64](1000680000) })},
+		{name: "aix-host container runAsGroup 0 denied", pod: mod(base("aix-host"), func(p *corev1.Pod) { sc(p).RunAsGroup = ptr.To[int64](0) }), deny: "runAsGroup"},
+		{name: "aix-host container gid overrides pod gid 0", pod: mod(base("aix-host"), func(p *corev1.Pod) {
+			p.Spec.SecurityContext.RunAsGroup = ptr.To[int64](0)
+			sc(p).RunAsGroup = ptr.To[int64](5000)
+		})},
+		{name: "aix-host runAsUser 0 denied", pod: mod(base("aix-host"), func(p *corev1.Pod) {
+			p.Spec.SecurityContext.RunAsGroup = ptr.To[int64](5)
+			sc(p).RunAsUser = ptr.To[int64](0)
+		}), deny: "non-zero uid"},
+		{name: "aix-host no uid at all denied", pod: mod(base("aix-host"), func(p *corev1.Pod) { p.Spec.SecurityContext.RunAsGroup = ptr.To[int64](5); sc(p).RunAsUser = nil }), deny: "non-zero uid"},
+		{name: "aix-host supplemental gid 0 denied", pod: mod(base("aix-host"), func(p *corev1.Pod) {
+			p.Spec.SecurityContext.RunAsGroup = ptr.To[int64](5)
+			p.Spec.SecurityContext.SupplementalGroups = []int64{0}
+		}), deny: "fsGroup"},
+		{name: "aix-wpar gid 0 allowed (WPAR has its own groups)", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { sc(p).RunAsGroup = ptr.To[int64](0) })},
+		{name: "aix ephemeral privileged denied", op: admission.Update, sub: "ephemeralcontainers", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
+			p.Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "dbg", Image: "x", SecurityContext: &corev1.SecurityContext{Privileged: ptr.To(true)}}}}
+		}), deny: "privileged"},
+		{name: "plain UPDATE of a non-conforming pod is not re-judged", op: admission.Update, pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.HostNetwork = false })},
+	}
+	fail := 0
+	for _, c := range cases {
+		op := c.op
+		if op == "" {
+			op = admission.Create
+		}
+		var old *corev1.Pod
+		if op == admission.Update {
+			old = c.pod.DeepCopy()
+		}
+		gvk := schema.GroupVersionKind{Version: "v1", Kind: "Pod"}
+		gvr := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+		attrs := admission.NewAttributesRecord(c.pod, nil, gvk, "ns", "p", gvr, c.sub, op, nil, false, &user.DefaultInfo{Name: "u"})
+		if old != nil {
+			attrs = admission.NewAttributesRecord(c.pod, old, gvk, "ns", "p", gvr, c.sub, op, nil, false, &user.DefaultInfo{Name: "u"})
+		}
+		va := &admission.VersionedAttributes{Attributes: attrs, VersionedKind: gvk, VersionedObject: admission.NewLazyObject(c.pod)}
+		if old != nil {
+			va.VersionedOldObject = admission.NewLazyObject(old)
+		}
+		res := v.Validate(context.Background(), gvr, va, nil, nil, celconfig.RuntimeCELCostBudget, authz)
+		var denies []string
+		for _, d := range res.Decisions {
+			if d.Action != validating.ActionAdmit {
+				denies = append(denies, fmt.Sprintf("[%s] %s", d.Action, d.Message))
+			}
+		}
+		got := strings.Join(denies, " | ")
+		ok := (c.deny == "" && got == "") || (c.deny != "" && strings.Contains(got, c.deny))
+		mark := "PASS"
+		if !ok {
+			mark = "FAIL"
+			fail++
+		}
+		fmt.Printf("%s %-60s %s\n", mark, c.name, got)
+	}
+	if fail > 0 {
+		os.Exit(1)
+	}
+}

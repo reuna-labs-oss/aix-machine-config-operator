@@ -24,13 +24,16 @@ import (
 	cfglisters "github.com/openshift/client-go/config/listers/config/v1"
 	mcfginformers "github.com/openshift/client-go/machineconfiguration/informers/externalversions"
 	mcfglisters "github.com/openshift/client-go/machineconfiguration/listers/machineconfiguration/v1"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	kubeinformers "k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
+	certlisters "k8s.io/client-go/listers/certificates/v1"
 	corelisters "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
@@ -86,12 +89,14 @@ type Operator struct {
 	apiServerLister cfglisters.APIServerLister
 	idmsLister      cfglisters.ImageDigestMirrorSetLister
 	itmsLister      cfglisters.ImageTagMirrorSetLister
+	csrLister       certlisters.CertificateSigningRequestLister
 
 	synced []cache.InformerSynced
 	starts []func(<-chan struct{})
 
 	poolQueue workqueue.TypedRateLimitingInterface[string]
 	nodeQueue workqueue.TypedRateLimitingInterface[string]
+	csrQueue  workqueue.TypedRateLimitingInterface[string]
 
 	drainer Drainer
 	// async runs drains; tests replace it to run them inline.
@@ -129,6 +134,7 @@ func New(cfg Config, kube kubernetes.Interface, configClient configclient.Interf
 	apiServers := cfgInf.Config().V1().APIServers()
 	idms := cfgInf.Config().V1().ImageDigestMirrorSets()
 	itms := cfgInf.Config().V1().ImageTagMirrorSets()
+	csrs := kubeInf.Certificates().V1().CertificateSigningRequests()
 
 	o.nodeLister = nodes.Lister()
 	o.cmLister = cms.Lister().ConfigMaps(cfg.Namespace)
@@ -140,6 +146,7 @@ func New(cfg Config, kube kubernetes.Interface, configClient configclient.Interf
 	o.apiServerLister = apiServers.Lister()
 	o.idmsLister = idms.Lister()
 	o.itmsLister = itms.Lister()
+	o.csrLister = csrs.Lister()
 
 	allPools := cache.ResourceEventHandlerFuncs{
 		AddFunc:    func(interface{}) { o.enqueueAllPools() },
@@ -173,6 +180,29 @@ func New(cfg Config, kube kubernetes.Interface, configClient configclient.Interf
 	}
 	o.synced = append(o.synced, nodes.Informer().HasSynced)
 
+	csrHandler := cache.ResourceEventHandlerFuncs{
+		AddFunc:    func(obj interface{}) { o.onCSR(obj) },
+		UpdateFunc: func(_, obj interface{}) { o.onCSR(obj) },
+	}
+	if _, err := csrs.Informer().AddEventHandler(csrHandler); err != nil {
+		utilruntime.HandleError(err)
+	}
+	o.synced = append(o.synced, csrs.Informer().HasSynced)
+	// A change to aix-instances may make a pending request approvable.
+	instancesChanged := cache.FilteringResourceEventHandler{
+		FilterFunc: func(obj interface{}) bool {
+			cm, ok := obj.(*corev1.ConfigMap)
+			return ok && cm.Name == InstancesConfigMap
+		},
+		Handler: cache.ResourceEventHandlerFuncs{
+			AddFunc:    func(interface{}) { o.enqueuePendingCSRs() },
+			UpdateFunc: func(interface{}, interface{}) { o.enqueuePendingCSRs() },
+		},
+	}
+	if _, err := cms.Informer().AddEventHandler(instancesChanged); err != nil {
+		utilruntime.HandleError(err)
+	}
+
 	o.starts = []func(<-chan struct{}){kubeInf.Start, nsInf.Start, cfgInf.Start, mcfgInf.Start, func(stop <-chan struct{}) { go poolInf.Run(stop) }}
 	return o
 }
@@ -184,6 +214,7 @@ func newOperator(cfg Config, kube kubernetes.Interface, pools client.PoolInterfa
 		pools:     pools,
 		poolQueue: workqueue.NewTypedRateLimitingQueueWithConfig(workqueue.DefaultTypedControllerRateLimiter[string](), workqueue.TypedRateLimitingQueueConfig[string]{Name: "aixconfigpools"}),
 		nodeQueue: workqueue.NewTypedRateLimitingQueueWithConfig(workqueue.DefaultTypedControllerRateLimiter[string](), workqueue.TypedRateLimitingQueueConfig[string]{Name: "aixnodes"}),
+		csrQueue:  workqueue.NewTypedRateLimitingQueueWithConfig(workqueue.DefaultTypedControllerRateLimiter[string](), workqueue.TypedRateLimitingQueueConfig[string]{Name: "aixcsrs"}),
 		async:     func(f func()) { go f() },
 		now:       time.Now,
 		inflight:  map[string]string{},
@@ -196,6 +227,7 @@ func (o *Operator) Run(ctx context.Context) error {
 	defer utilruntime.HandleCrash()
 	defer o.poolQueue.ShutDown()
 	defer o.nodeQueue.ShutDown()
+	defer o.csrQueue.ShutDown()
 
 	for _, start := range o.starts {
 		start(ctx.Done())
@@ -206,6 +238,7 @@ func (o *Operator) Run(ctx context.Context) error {
 	}
 	klog.Info("AIX Machine Config Operator started")
 	go wait.UntilWithContext(ctx, func(ctx context.Context) { o.work(ctx, o.nodeQueue, o.syncNode) }, time.Second)
+	go wait.UntilWithContext(ctx, func(ctx context.Context) { o.work(ctx, o.csrQueue, o.syncCSR) }, time.Second)
 	// One pool worker: rollouts of different pools are cheap and serial
 	// processing keeps node bookkeeping simple.
 	go wait.UntilWithContext(ctx, func(ctx context.Context) { o.work(ctx, o.poolQueue, o.syncPool) }, time.Second)
@@ -241,7 +274,18 @@ func (o *Operator) onNode(obj interface{}) {
 	}
 	o.nodeQueue.Add(node.Name)
 	o.enqueueAllPools()
+	// The node's serving certificate request is filed as it registers, and
+	// can only be approved once its Node exists.
+	o.enqueuePendingCSRs()
 }
+
+func (o *Operator) onCSR(obj interface{}) {
+	if csr, ok := obj.(*certificatesv1.CertificateSigningRequest); ok && !csrFinished(csr) {
+		o.csrQueue.Add(csr.Name)
+	}
+}
+
+var everything = labels.Everything()
 
 func (o *Operator) enqueueAllPools() {
 	if o.poolIndexer == nil {

@@ -1,0 +1,41 @@
+# Workloads choose AIX by RuntimeClass. The scheduling section is applied by
+# the RuntimeClass admission plugin, so a pod only names the class: it is
+# placed on AIX nodes (kubernetes.io/os=aix) and tolerates their os=aix taint.
+# The handlers are rendered by AMCO into every AIX node's containerd
+# configuration (pkg/render/runtime.go).
+#
+# AIX pods use the host network (there is no AIX CNI yet). They need the
+# aix-restricted SCC (manifests/11-scc.yaml), and the aix-pods admission
+# policy (manifests/12-aix-pod-admission-policy.yaml) refuses settings AIX
+# cannot enforce.
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: aix-wpar
+handler: aix-wpar
+scheduling:
+  nodeSelector:
+    kubernetes.io/os: aix
+  tolerations:
+  - key: os
+    operator: Equal
+    value: aix
+    effect: NoSchedule
+---
+# Each container runs as a confined, unprivileged process in the AIX global
+# environment rather than in its own WPAR: faster to start, weaker isolation.
+# Requires containerd-aix with host mode. Containers must run with a non-zero
+# uid and gid.
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: aix-host
+handler: aix-host
+scheduling:
+  nodeSelector:
+    kubernetes.io/os: aix
+  tolerations:
+  - key: os
+    operator: Equal
+    value: aix
+    effect: NoSchedule

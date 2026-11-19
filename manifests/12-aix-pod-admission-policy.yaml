@@ -1,0 +1,165 @@
+# aix-pods: what an AIX pod may ask for.
+#
+# Kubernetes describes isolation in Linux terms. An AIX node can honour some of
+# it (user and group ids, read-only root, no privilege escalation, host network)
+# and not the rest. This policy refuses, at submission and with a message,
+# every setting that would ask for isolation or privilege AIX cannot provide,
+# rather than letting the pod start and silently get less than it asked for.
+# containerd-aix refuses the same things again when the container is created.
+#
+# It also closes the one new privilege AMCO introduces: the aix-restricted SCC
+# allows the host network, so a pod admitted under it must be an AIX pod.
+#
+# Accepted and ignored on AIX: seccomp RuntimeDefault/Unconfined, AppArmor
+# RuntimeDefault/Unconfined, an SELinux MCS level alone, dropped capabilities.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: aix-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["pods", "pods/ephemeralcontainers"]
+  matchConditions:
+  # Pod specs are immutable after creation except for ephemeral containers,
+  # so updates to existing pods (labels, finalizers) are not re-judged.
+  - name: create-or-ephemeral
+    expression: >-
+      request.operation == 'CREATE' ||
+      (has(request.subResource) && request.subResource == 'ephemeralcontainers')
+  variables:
+  - name: aixClass
+    expression: >-
+      has(object.spec.runtimeClassName) && object.spec.runtimeClassName in ['aix-wpar', 'aix-host']
+  - name: hostClass
+    expression: has(object.spec.runtimeClassName) && object.spec.runtimeClassName == 'aix-host'
+  - name: aixSCC
+    expression: >-
+      has(object.metadata.annotations) && 'openshift.io/scc' in object.metadata.annotations &&
+      object.metadata.annotations['openshift.io/scc'] == 'aix-restricted'
+  - name: targetsAIX
+    expression: >-
+      (has(object.spec.nodeSelector) && 'kubernetes.io/os' in object.spec.nodeSelector &&
+       object.spec.nodeSelector['kubernetes.io/os'] == 'aix') ||
+      (has(object.spec.tolerations) &&
+       object.spec.tolerations.exists(t, has(t.key) && t.key == 'os' && has(t.value) && t.value == 'aix'))
+  - name: containers
+    expression: >-
+      object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])
+  - name: ephemeral
+    expression: "has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : []"
+  - name: psc
+    expression: "has(object.spec.securityContext) ? object.spec.securityContext : {}"
+  - name: podUID
+    expression: "has(variables.psc.runAsUser) ? variables.psc.runAsUser : -1"
+  - name: podGID
+    expression: "has(variables.psc.runAsGroup) ? variables.psc.runAsGroup : -1"
+  validations:
+  # Who must be an AIX pod.
+  - expression: "!variables.aixSCC || variables.aixClass"
+    message: >-
+      pods admitted under the aix-restricted SCC must use the aix-wpar or aix-host RuntimeClass;
+      the SCC's host network access is for AIX nodes only
+  - expression: "!variables.targetsAIX || variables.aixClass"
+    message: >-
+      pods that select or tolerate AIX nodes must use the aix-wpar or aix-host RuntimeClass
+  # Pod-level settings.
+  - expression: "!variables.aixClass || (has(object.spec.hostNetwork) && object.spec.hostNetwork)"
+    message: >-
+      AIX pods must set hostNetwork: true; there is no AIX pod network yet.
+      Reach cluster Services through the AIX service proxy, see docs/service-gateway.md
+  - expression: >-
+      !variables.aixClass ||
+      (!(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC))
+    message: AIX pods cannot share the host's processes or IPC (hostPID, hostIPC)
+  - expression: "!variables.aixClass || !has(object.spec.hostUsers) || object.spec.hostUsers"
+    message: "AIX cannot remap user ids; hostUsers: false is not supported"
+  - expression: >-
+      !variables.aixClass || !has(variables.psc.sysctls) || size(variables.psc.sysctls) == 0
+    message: AIX tunables are host-wide; pod sysctls are not supported
+  - expression: >-
+      !variables.aixClass ||
+      ((!has(variables.psc.seccompProfile) || variables.psc.seccompProfile.type != 'Localhost') &&
+       (!has(variables.psc.appArmorProfile) || variables.psc.appArmorProfile.type != 'Localhost'))
+    message: Localhost seccomp and AppArmor profiles are Linux profiles and cannot be applied on AIX
+  - expression: >-
+      !variables.aixClass || !has(variables.psc.seLinuxOptions) ||
+      (!has(variables.psc.seLinuxOptions.user) && !has(variables.psc.seLinuxOptions.role) &&
+       !has(variables.psc.seLinuxOptions.type))
+    message: AIX has no SELinux; only an MCS level (which is ignored) may be set
+  - expression: "!variables.aixClass || !has(variables.psc.windowsOptions)"
+    message: windowsOptions cannot be set on AIX pods
+  # Container-level settings, for regular, init and ephemeral containers.
+  - expression: >-
+      !variables.aixClass ||
+      (variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+       variables.ephemeral.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged))
+    message: privileged containers are not supported on AIX
+  - expression: >-
+      !variables.aixClass ||
+      (variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.capabilities) ||
+         !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0) &&
+       variables.ephemeral.all(c, !has(c.securityContext) || !has(c.securityContext.capabilities) ||
+         !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0))
+    message: adding capabilities is not supported on AIX (dropping them is accepted)
+  - expression: >-
+      !variables.aixClass ||
+      (variables.containers.all(c, !has(c.securityContext) ||
+         ((!has(c.securityContext.procMount) || c.securityContext.procMount != 'Unmasked') &&
+          !has(c.securityContext.windowsOptions))) &&
+       variables.ephemeral.all(c, !has(c.securityContext) ||
+         ((!has(c.securityContext.procMount) || c.securityContext.procMount != 'Unmasked') &&
+          !has(c.securityContext.windowsOptions))))
+    message: procMount Unmasked and windowsOptions are not supported on AIX
+  - expression: >-
+      !variables.aixClass ||
+      (variables.containers.all(c, !has(c.securityContext) ||
+         ((!has(c.securityContext.seccompProfile) || c.securityContext.seccompProfile.type != 'Localhost') &&
+          (!has(c.securityContext.appArmorProfile) || c.securityContext.appArmorProfile.type != 'Localhost'))) &&
+       variables.ephemeral.all(c, !has(c.securityContext) ||
+         ((!has(c.securityContext.seccompProfile) || c.securityContext.seccompProfile.type != 'Localhost') &&
+          (!has(c.securityContext.appArmorProfile) || c.securityContext.appArmorProfile.type != 'Localhost'))))
+    message: Localhost seccomp and AppArmor profiles are Linux profiles and cannot be applied on AIX
+  - expression: >-
+      !variables.aixClass ||
+      (variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.seLinuxOptions) ||
+         (!has(c.securityContext.seLinuxOptions.user) && !has(c.securityContext.seLinuxOptions.role) &&
+          !has(c.securityContext.seLinuxOptions.type))) &&
+       variables.ephemeral.all(c, !has(c.securityContext) || !has(c.securityContext.seLinuxOptions) ||
+         (!has(c.securityContext.seLinuxOptions.user) && !has(c.securityContext.seLinuxOptions.role) &&
+          !has(c.securityContext.seLinuxOptions.type))))
+    message: AIX has no SELinux; only an MCS level (which is ignored) may be set
+  # aix-host runs containers in the global environment, where uid 0 is the
+  # host's root and gid 0 is AIX's "system" group. OpenShift's SCCs assign a
+  # uid but no gid, so the gid has to be chosen explicitly.
+  - expression: >-
+      !variables.hostClass ||
+      (variables.containers.all(c, (has(c.securityContext) && has(c.securityContext.runAsUser) ? c.securityContext.runAsUser : variables.podUID) > 0) &&
+       variables.ephemeral.all(c, (has(c.securityContext) && has(c.securityContext.runAsUser) ? c.securityContext.runAsUser : variables.podUID) > 0))
+    message: >-
+      aix-host containers must run as a non-zero uid (securityContext.runAsUser)
+  - expression: >-
+      !variables.hostClass ||
+      (variables.containers.all(c, (has(c.securityContext) && has(c.securityContext.runAsGroup) ? c.securityContext.runAsGroup : variables.podGID) > 0) &&
+       variables.ephemeral.all(c, (has(c.securityContext) && has(c.securityContext.runAsGroup) ? c.securityContext.runAsGroup : variables.podGID) > 0))
+    message: >-
+      aix-host containers must set securityContext.runAsGroup to a non-zero gid: gid 0 is AIX's
+      "system" group. The first gid of the namespace's openshift.io/sa.scc.supplemental-groups
+      range is a good choice
+  - expression: >-
+      !variables.hostClass ||
+      ((!has(variables.psc.fsGroup) || variables.psc.fsGroup != 0) &&
+       (!has(variables.psc.supplementalGroups) || !(0 in variables.psc.supplementalGroups)))
+    message: aix-host pods may not use gid 0 as fsGroup or a supplemental group
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: aix-pods
+spec:
+  policyName: aix-pods
+  validationActions: [Deny]

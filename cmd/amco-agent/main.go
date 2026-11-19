@@ -111,6 +111,7 @@ func run(args []string) error {
 	nodeName := fs.String("node-name", strings.ToLower(host), "name of this node (the kubelet's --hostname-override, if any)")
 	namespace := fs.String("namespace", "aix-machine-config-operator", "namespace of the rendered configs")
 	interval := fs.Duration("interval", time.Minute, "how often to check for drift and retry failed applies")
+	noPullSecret := fs.Bool("no-pull-secret", false, "do not sync the cluster pull secret to /var/lib/kubelet/config.json")
 	_ = fs.Parse(args)
 
 	restarter, err := c.restarter()
@@ -150,6 +151,8 @@ func run(args []string) error {
 		Namespace: *namespace,
 		Interval:  *interval,
 		Info:      info,
+
+		NoPullSecret: *noPullSecret,
 	}
 	return a.Run(ctx)
 }

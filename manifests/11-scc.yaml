@@ -1,0 +1,74 @@
+# aix-restricted: restricted-v2 plus the host network, which AIX pods need
+# because there is no AIX CNI yet (a WPAR without its own address shares the
+# node's network stack). Everything else follows restricted-v2: an
+# unprivileged uid from the namespace's range, fsGroup from its range, all
+# capabilities dropped, no privilege escalation, no host paths.
+#
+# Grant it to the service accounts of AIX workloads only:
+#   oc adm policy add-scc-to-user aix-restricted -z <serviceaccount> -n <namespace>
+#
+# Because the host network would be a privilege on a Linux node, the aix-pods
+# admission policy refuses any pod admitted under this SCC that does not use
+# an AIX RuntimeClass, so the grant cannot be used to put a Linux pod on a
+# Linux node's network. OpenShift's pod security label synchronizer sees the
+# host-network grant and labels the namespace accordingly; do not pin such a
+# namespace to the "restricted" or "baseline" pod security level by hand.
+#
+# SELinux and seccomp are left to the pod (RunAsAny, "*") because AIX has
+# neither: restricted-v2 would stamp an MCS label and RuntimeDefault seccomp
+# onto every pod, which on AIX would describe isolation that is not there.
+# The aix-pods policy refuses explicit SELinux types and Localhost profiles.
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: aix-restricted
+  annotations:
+    kubernetes.io/description: >-
+      aix-restricted is restricted-v2 plus the host network, for pods that use
+      the aix-wpar or aix-host RuntimeClass. It must not be granted to Linux
+      workloads; the aix-pods admission policy refuses non-AIX pods admitted
+      under it.
+allowHostDirVolumePlugin: false
+allowHostIPC: false
+allowHostNetwork: true
+allowHostPID: false
+allowHostPorts: true
+allowPrivilegeEscalation: false
+allowPrivilegedContainer: false
+allowedCapabilities: null
+defaultAddCapabilities: null
+fsGroup:
+  type: MustRunAs
+groups: []
+priority: null
+readOnlyRootFilesystem: false
+requiredDropCapabilities:
+- ALL
+runAsUser:
+  type: MustRunAsRange
+seLinuxContext:
+  type: RunAsAny
+seccompProfiles:
+- '*'
+supplementalGroups:
+  type: RunAsAny
+users: []
+volumes:
+- configMap
+- csi
+- downwardAPI
+- emptyDir
+- ephemeral
+- persistentVolumeClaim
+- projected
+- secret
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: system:openshift:scc:aix-restricted
+rules:
+- apiGroups: [security.openshift.io]
+  resources: [securitycontextconstraints]
+  resourceNames: [aix-restricted]
+  verbs: [use]

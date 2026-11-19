@@ -216,3 +216,24 @@ func TestRenderNeedsControllerConfig(t *testing.T) {
 	_, err := Render(Inputs{Pool: testPool()})
 	assert.ErrorContains(t, err, "ControllerConfig")
 }
+
+func TestRenderRuntimeHandlersAndTaint(t *testing.T) {
+	res, err := Render(Inputs{Pool: testPool(), ControllerConfig: testCC()})
+	require.NoError(t, err)
+	fs := files(t, res)
+	rt := fs[RuntimesDropInPath]
+	assert.Equal(t, rendered.GroupContainerd, rt.Group)
+	assert.Contains(t, rt.Contents, `default_runtime_name = "aix-wpar"`)
+	assert.Contains(t, rt.Contents, `runtimes.aix-host.options]`)
+	assert.Contains(t, rt.Contents, `ConfigPath = "/etc/containerd/aix/aix-host.toml"`)
+	assert.Contains(t, fs[HostModeConfigPath].Contents, `mode = "host"`)
+	assert.Contains(t, fs[HostModeConfigPath].Contents, `privileged = false`)
+	// Sorts before the ContainerRuntimeConfig drop-in, which may override it.
+	assert.Less(t, RuntimesDropInPath, ContainerdDropInPath)
+
+	kc := fs[KubeletConfigPath].Contents
+	assert.Contains(t, kc, "registerWithTaints:")
+	assert.Contains(t, kc, "key: os")
+	assert.Contains(t, kc, "value: aix")
+	assert.Contains(t, kc, "effect: NoSchedule")
+}

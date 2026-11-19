@@ -1,0 +1,21 @@
+# AIX nodes reach the gateway at <Linux node InternalIP>:<nodePort>; the agent's
+# proxy reads the nodePort from this Service. The service CA writes the serving
+# certificate for aix-service-gateway.aix-machine-config-operator.svc into the
+# Secret aix-service-gateway-tls; AIX clients verify that name explicitly.
+apiVersion: v1
+kind: Service
+metadata:
+  name: aix-service-gateway
+  namespace: aix-machine-config-operator
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: aix-service-gateway-tls
+spec:
+  type: NodePort
+  externalTrafficPolicy: Cluster
+  selector:
+    app: aix-service-gateway
+  ports:
+  - name: tls
+    protocol: TCP
+    port: 443
+    targetPort: tls

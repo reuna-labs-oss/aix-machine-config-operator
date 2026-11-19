@@ -17,6 +17,9 @@ type: kubernetes.io/service-account-token
 ---
 # The agent watches and annotates its own Node. RBAC cannot narrow this to
 # one node per token (the machine-config-daemon has the same reach).
+# The service proxy (amco-agent proxy) shares this identity: it watches every
+# Service, to serve their ClusterIPs on the AIX node, and the Linux Nodes, to
+# find the aix-service-gateway (docs/service-gateway.md). It writes nothing.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -25,6 +28,9 @@ rules:
 - apiGroups: [""]
   resources: [nodes]
   verbs: [get, list, watch, patch]
+- apiGroups: [""]
+  resources: [services]
+  verbs: [list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -45,6 +51,7 @@ metadata:
   name: amco-agent
   namespace: aix-machine-config-operator
 rules:
+# Rendered configs, and the proxy's service CA (openshift-service-ca.crt).
 - apiGroups: [""]
   resources: [configmaps]
   verbs: [get]

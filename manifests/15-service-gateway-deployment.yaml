@@ -1,0 +1,83 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aix-service-gateway
+  namespace: aix-machine-config-operator
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: aix-service-gateway
+  template:
+    metadata:
+      labels:
+        app: aix-service-gateway
+    spec:
+      serviceAccountName: aix-service-gateway
+      nodeSelector:
+        kubernetes.io/os: linux
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: aix-service-gateway
+      priorityClassName: system-cluster-critical
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: gateway
+        # The operator image (make image); replace with the image you built.
+        image: quay.io/example/aix-machine-config-operator:latest
+        command: [/usr/bin/aix-service-gateway]
+        args: [--v=2]
+        ports:
+        - name: tls
+          containerPort: 8443
+          protocol: TCP
+        - name: health
+          containerPort: 8081
+          protocol: TCP
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /livez
+            port: health
+          periodSeconds: 20
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: tls
+          mountPath: /etc/aix-service-gateway/tls
+          readOnly: true
+      volumes:
+      - name: tls
+        secret:
+          secretName: aix-service-gateway-tls
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: aix-service-gateway
+  namespace: aix-machine-config-operator
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: aix-service-gateway

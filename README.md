@@ -167,6 +167,18 @@ The full join procedure, including the kubelet's bootstrap credentials and
 seeding a node's configuration before its first start, is in
 [docs/joining-aix-nodes.md](docs/joining-aix-nodes.md).
 
+5. **Service access (optional).** AIX nodes have no kube-proxy, so ClusterIP
+   Services, including cluster DNS, are unreachable from them. The
+   `aix-service-gateway` Deployment (`manifests/13-…`–`15-…`) and the
+   `aix-service-proxy` SRC subsystem fix that:
+
+   ```
+   ./install-service-proxy.sh
+   ```
+
+   See [docs/service-gateway.md](docs/service-gateway.md) for the design, the
+   trust argument and the limits.
+
 Existing files at managed paths are backed up as `<path>.amco-orig` and put
 back when AMCO stops managing the path.
 
@@ -254,16 +266,17 @@ Other gaps:
   still applies it.
 * The kubelet kubeconfig and its CA are not rotated. Kubelet feature gates
   are not rendered.
-* AIX nodes don't get the `/etc/hosts` entry for
-  `image-registry.openshift-image-registry.svc` that the Linux-only
-  node-resolver DaemonSet writes on RHCOS. The hosts.toml for the internal
-  registry is rendered, but the name must resolve some other way.
+* The `/etc/hosts` entry for `image-registry.openshift-image-registry.svc`,
+  which the Linux-only node-resolver DaemonSet writes on RHCOS, is written by
+  the AIX service proxy (`pkg/svcproxy/hosts.go`). Without the proxy, the
+  internal registry cannot be pulled from AIX nodes.
 
 ## Building
 
-`make all` builds both binaries:
+`make all` builds all three binaries:
 
 * `_output/linux/<arch>/aix-machine-config-operator`
+* `_output/linux/<arch>/aix-service-gateway`
 * `_output/aix/ppc64/amco-agent`
 
 `make verify` runs vet, the tests and gofmt. It also checks that the agent

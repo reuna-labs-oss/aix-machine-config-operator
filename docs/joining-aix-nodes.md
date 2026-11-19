@@ -108,6 +108,17 @@ pool's configuration and the cluster pull secret
 the cluster's CAs, mirrors, KubeletConfig and ContainerRuntimeConfig, as RHCOS
 nodes do.
 
+Then install the service proxy, which needs the kubelet's client
+certificate, so only after the node has joined. It makes ClusterIP Services
+and cluster DNS reachable from the AIX node, and it publishes the internal
+image registry in `/etc/hosts` so that containerd can pull from
+`image-registry.openshift-image-registry.svc:5000`
+([service-gateway.md](service-gateway.md)):
+
+```
+./install-service-proxy.sh
+```
+
 When all your nodes have joined, revoke the join token:
 
 ```

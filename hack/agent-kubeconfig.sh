@@ -27,6 +27,10 @@ server=$(oc whoami --show-server)
 internal=$(oc get infrastructure cluster -o jsonpath='{.status.apiServerInternalURI}' 2>/dev/null || true)
 [ -n "$internal" ] && server=$internal
 
+# SERVER overrides the endpoint, for nodes (or tests) that reach the API
+# server under another name.
+server=${SERVER:-$server}
+
 cat <<KUBECONFIG
 apiVersion: v1
 kind: Config

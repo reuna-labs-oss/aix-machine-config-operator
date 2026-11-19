@@ -30,6 +30,9 @@ ca=$(oc get controllerconfig machine-config-controller -o jsonpath='{.spec.kubeA
 [ -n "$ca" ] || { echo "ControllerConfig has no kubeAPIServerServingCAData" >&2; exit 1; }
 server=$(oc get infrastructure cluster -o jsonpath='{.status.apiServerInternalURI}' 2>/dev/null || true)
 [ -n "$server" ] || server=$(oc whoami --show-server)
+# SERVER overrides the endpoint, for nodes (or tests) that reach the API
+# server under another name.
+server=${SERVER:-$server}
 
 cat <<KUBECONFIG
 apiVersion: v1

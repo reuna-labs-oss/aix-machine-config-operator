@@ -142,6 +142,18 @@ code.
    * `/etc/containerd/config.toml` imports `/etc/containerd/conf.d/*.toml`.
    * The kubelet is started with `--config /etc/kubernetes/kubelet.conf`.
 
+5. **Service access (optional).** AIX nodes have no kube-proxy, so ClusterIP
+   Services, including cluster DNS, are unreachable from them. The
+   `aix-service-gateway` Deployment (`manifests/07-…`–`09-…`) and the
+   `aix-service-proxy` SRC subsystem fix that:
+
+   ```
+   ./install-service-proxy.sh
+   ```
+
+   See [docs/service-gateway.md](docs/service-gateway.md) for the design, the
+   trust argument and the limits.
+
 Existing files at managed paths are backed up as `<path>.amco-orig` and put
 back when AMCO stops managing the path.
 
@@ -238,9 +250,10 @@ Other gaps:
 
 ## Building
 
-`make all` builds both binaries:
+`make all` builds all three binaries:
 
 * `_output/linux/<arch>/aix-machine-config-operator`
+* `_output/linux/<arch>/aix-service-gateway`
 * `_output/aix/ppc64/amco-agent`
 
 `make verify` runs vet, the tests and gofmt. It also checks that the agent

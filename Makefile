@@ -11,12 +11,16 @@ OUT      := _output
 
 export GOFLAGS
 
-.PHONY: all operator agent-aix test vet verify image check-upstream-copies clean
+.PHONY: all operator gateway agent-aix test vet verify image check-upstream-copies clean
 
-all: operator agent-aix
+all: operator gateway agent-aix
 
 operator:
 	CGO_ENABLED=0 $(GO) build -tags $(TAGS) -ldflags '$(LDFLAGS)' -o $(OUT)/linux/$(shell $(GO) env GOARCH)/aix-machine-config-operator ./cmd/aix-machine-config-operator
+
+# The AIX service gateway (Linux; ships in the operator image).
+gateway:
+	CGO_ENABLED=0 $(GO) build -ldflags '$(LDFLAGS)' -o $(OUT)/linux/$(shell $(GO) env GOARCH)/aix-service-gateway ./cmd/aix-service-gateway
 
 # The node agent for AIX on Power (GOOS=aix only supports ppc64).
 agent-aix:
@@ -27,7 +31,7 @@ test:
 
 vet:
 	$(GO) vet -tags $(TAGS) ./...
-	GOOS=aix GOARCH=ppc64 CGO_ENABLED=0 $(GO) vet ./cmd/amco-agent ./pkg/agent ./pkg/aix ./pkg/rendered ./pkg/nodestate
+	GOOS=aix GOARCH=ppc64 CGO_ENABLED=0 $(GO) vet ./cmd/amco-agent ./pkg/agent ./pkg/aix ./pkg/rendered ./pkg/nodestate ./pkg/svcgw ./pkg/svcproxy
 
 # The agent must stay free of MCO and containers/image dependencies so it
 # cross-compiles for AIX without vendor patches.

@@ -5,6 +5,7 @@
 //
 //	amco-agent run     watch this node and apply its desired config (the SRC daemon)
 //	amco-agent apply   apply a rendered config file locally, without a cluster (testing)
+//	amco-agent proxy   forward ClusterIP Services through the aix-service-gateway (the SRC daemon aix-service-proxy)
 //	amco-agent version print the version
 package main
 
@@ -32,10 +33,12 @@ import (
 )
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage: amco-agent run|apply|version [flags]
+	fmt.Fprintln(os.Stderr, `usage: amco-agent run|apply|proxy|version [flags]
 
   run      watch this node and apply its desired config (run by SRC)
   apply    apply a rendered config JSON file without a cluster (testing)
+  proxy    make ClusterIP Services reachable through the aix-service-gateway
+           (run by SRC as aix-service-proxy)
   version  print the version
 
 Run "amco-agent <command> -h" for the command's flags.`)
@@ -52,6 +55,8 @@ func main() {
 		err = run(os.Args[2:])
 	case "apply":
 		err = apply(os.Args[2:])
+	case "proxy":
+		err = proxy(os.Args[2:])
 	case "version":
 		fmt.Println(version.Version)
 	case "-h", "--help", "help":

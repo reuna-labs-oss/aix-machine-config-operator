@@ -71,7 +71,23 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
 | NetworkPolicy and EgressFirewall do not apply to AIX pods (host network, no OVN on the node) | AIX pods are isolated by the AIX host, not by OVN | Use AIX-side filtering; plan for it in the security review |
 | Two payload DaemonSets tolerate everything and have no OS selector: OpenStack Manila `csi-nodeplugin-nfsplugin`, and IBM Cloud VPC `ibm-vpc-block-csi-node` (only when the node has `topology.kubernetes.io/region`/`zone`) | They could be scheduled onto an AIX node | The AIX kubelet refuses any pod that is not an AIX pod (`NotAIXPod`). On IBM Cloud VPC, do not set region/zone labels on AIX nodes |
 
-## What only an OpenShift change could fix
+## Gaps on the AIX side (ours to close)
+
+- **Resource metrics.** The AIX kubelet answers `/stats/summary` and
+  `/metrics/resource`, but reports only filesystem stats for the node and no
+  pod or container stats: node CPU and memory are not collected yet, and
+  containerd-aix returns no container stats. As a result:
+  - `oc adm top` and metrics-server show nothing for AIX nodes and pods;
+  - HorizontalPodAutoscalers on AIX workloads have no data;
+  - the kubelet cannot evict pods on memory pressure.
+
+  Fixing this needs node statistics from libperfstat and a containerd-aix
+  stats handler.
+- **No end-to-end run yet.** Every component is unit tested and builds for
+  AIX, but the whole join has not run against a live cluster on AIX
+  hardware.
+
+
 
 None of these blocks running AIX workloads. They limit how first-class AIX
 pods can be.

@@ -18,6 +18,9 @@ overridden or set to `Unmanaged`. What gets installed is listed in
 | 5.0 | 1.36 | `aix-port-5.0` |
 | 4.20 (EUS) | 1.33 | `aix-port-4.20` |
 
+(The branch names above are the ones the kubelet port will be published
+under.)
+
 The AIX kubelet must never be newer than the API server. OpenShift's
 kube-apiserver-operator includes AIX nodes in its kubelet version-skew check,
 so an AIX kubelet that falls too far behind sets `Upgradeable=False` and holds
@@ -36,9 +39,11 @@ AIX: 7.2 or later (the agent checks `oslevel -s` and refuses to start on older l
 - On the AIX node: containerd-aix installed as the SRC subsystem `containerd`.
   Its `/etc/containerd/config.toml` must contain
   `imports = ["/etc/containerd/conf.d/*.toml"]`.
-- Binaries: `amco-agent` (`make agent-aix`) and the AIX `kubelet`, built from
-  the branch for your OpenShift version with the version recipe in that
-  branch's `AIX-BUILD.md`, so the node reports a proper `v1.xx.y` version.
+- Binaries: `amco-agent` (`make agent-aix`) and the AIX `kubelet`. Build the
+  kubelet from the branch for your OpenShift version, from a clean tree, with
+  `./openshift-hack/build-aix-kubelet.sh`. The script stamps the release
+  version (`v1.33.13`, `v1.36.6`) that OpenShift's skew check reads. Branch
+  4.20 needs Go 1.24 or later.
 
 ## 1. Install AMCO (once per cluster)
 

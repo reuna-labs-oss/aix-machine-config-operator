@@ -8,7 +8,7 @@
 #   install-kubelet.sh -b ./kubelet -k ./bootstrap-kubeconfig -i NODE_IP [-n NODE_NAME] [-- EXTRA_ARGS]
 #   install-kubelet.sh -u
 #
-#   -b  kubelet binary (reuna-labs/kubernetes-aix, GOOS=aix GOARCH=ppc64)
+#   -b  kubelet binary (reuna-labs-oss/kubernetes-aix, GOOS=aix GOARCH=ppc64)
 #   -k  bootstrap kubeconfig (hack/node-bootstrap-kubeconfig.sh)
 #   -i  the node IP the kubelet reports; it must be listed for this node in
 #       the aix-instances ConfigMap or its serving certificate is not approved

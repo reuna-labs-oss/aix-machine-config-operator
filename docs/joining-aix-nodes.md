@@ -13,7 +13,7 @@ overridden or set to `Unmanaged`. What gets installed is listed in
 
 ## Supported versions
 
-| OpenShift | Kubernetes | AIX kubelet branch (reuna-labs/kubernetes-aix) |
+| OpenShift | Kubernetes | AIX kubelet branch (reuna-labs-oss/kubernetes-aix) |
 |---|---|---|
 | 5.0 | 1.36 | `aix-port-5.0` |
 | 4.20 (EUS) | 1.33 | `aix-port-4.20` |

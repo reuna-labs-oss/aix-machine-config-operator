@@ -21,7 +21,7 @@ extract() {
 status=0
 check() { # upstream-file upstream-func local-func
 	local up ours
-	up=$(extract "$2" "$dir/$1" | sed -e "s/\\b$2\\b/$3/g" -e 's/convertICSPToIDMS(/ConvertICSPToIDMS(/g' -e 's/:= DecodeKubeletConfig(/:= kubeletconfig.DecodeKubeletConfig(/')
+	up=$(extract "$2" "$dir/$1" | sed -e "s/$2(/$3(/g" -e 's/convertICSPToIDMS(/ConvertICSPToIDMS(/g' -e 's/:= DecodeKubeletConfig(/:= kubeletconfig.DecodeKubeletConfig(/')
 	ours=$(for f in pkg/upstream/*.go; do extract "$3" "$f"; done)
 	if ! diff <(echo "$up") <(echo "$ours") >/dev/null; then
 		echo "pkg/upstream: $3 differs from $mod@$ver $1 $2:" >&2

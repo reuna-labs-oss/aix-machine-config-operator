@@ -8,8 +8,8 @@ is: a separate operator that the stock MCO never interferes with, managing
 bring-your-own-host (BYOH) nodes.
 
 The AIX node stack it configures is
-[containerd-aix](https://github.com/reuna-labs/containerd-aix) and the AIX
-kubelet port (reuna-labs/kubernetes-aix). Other pieces of the stack (TopoLVM,
+[containerd-aix](https://github.com/reuna-labs-oss/containerd-aix) and the AIX
+kubelet port (reuna-labs-oss/kubernetes-aix). Other pieces of the stack (TopoLVM,
 Solo5 WPAR isolation, buildah, trivy) are independent of AMCO.
 
 AMCO also does what a node needs in order to join: it approves AIX kubelets'
@@ -94,7 +94,7 @@ modified. See:
   warning. The MCO would otherwise wait forever for a daemon that never runs.
   A small MCO patch makes MCO skip every non-Linux node, as it already does
   for Windows nodes. It is on the `non-linux-node-exclusion` branch of
-  [reuna-labs/machine-config-operator-aix](https://github.com/reuna-labs/machine-config-operator-aix)
+  [reuna-labs-oss/machine-config-operator-aix](https://github.com/reuna-labs-oss/machine-config-operator-aix)
   and is not needed for AMCO to work.
 
 ### Node annotations

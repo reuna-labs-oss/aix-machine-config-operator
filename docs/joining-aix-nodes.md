@@ -111,6 +111,11 @@ changes nothing and reports the node `Degraded`.
 # containerd-aix (SRC subsystem containerd).
 ./install-containerd.sh -d ./containerd-aix
 
+# For aix-wpar pods: the template from which containerd makes WPARs, from
+# contrib/aix in the containerd-aix repository. Without it, a WPAR takes longer
+# than the kubelet waits. Repeat this after each update of AIX.
+./build-wpar-template.sh -p rootvg:4G
+
 # The node agent (SRC subsystem amco-agent).
 ./install-agent.sh -b ./amco-agent -k ./agent-kubeconfig
 

@@ -6,13 +6,12 @@ bring-your-own-host Windows node with WMCO. Nothing in OpenShift is patched,
 overridden or set to `Unmanaged`. What gets installed is listed in
 [openshift-compatibility.md](openshift-compatibility.md).
 
-> **Never run on OpenShift.** On 2027-01-01 an AIX 7.2 TL4 node (in an
-> emulator) joined a Kubernetes 1.36.4 cluster with this procedure, step by step,
-> and ran pods, with AMCO, the custom resource definitions of OpenShift and the
-> AIX kubelet 5.0. That cluster was made with kind, not OpenShift. Not covered,
-> because they were missing or had stand-ins: OpenShift's own operators, SCC
-> admission, OVN-Kubernetes, the service CA, the DNS operator, the internal image
-> registry and Routes. Nor have AIX 7.3 or POWER hardware been tried.
+> **Never run in a full OpenShift cluster.** On 2027-01-01 an AIX 7.2 TL4 node (in
+> an emulator) joined two one-node clusters with this procedure and ran pods: a
+> Kubernetes 1.36.4 cluster made with kind, with the 5.0 kubelet, and MicroShift 4.20
+> built from OKD, with the 4.20 kubelet. Neither has OpenShift's operators,
+> OVN-Kubernetes or the internal image registry. Nor have AIX 7.3 or POWER hardware
+> been tried.
 >
 > What was run there is listed in
 > [openshift-compatibility.md](openshift-compatibility.md#what-has-been-run).
@@ -44,6 +43,8 @@ AIX: 7.2 or later (the agent checks `oslevel -s` and refuses to start on older l
 - Network: the AIX LPAR reaches the API server's internal endpoint
   (`api-int`, port 6443) and the Linux nodes' InternalIPs. The control plane
   reaches the AIX node on 10250 (logs, exec, port-forward, metrics).
+- The files of a [release of AIXShift](https://github.com/reuna-labs-oss/aixshift/releases),
+  which has all of the following, or your own builds.
 - Binaries: `amco-agent` (`make agent-aix`), containerd-aix (`containerd` and
   `containerd-shim-wpar-v1`) and the AIX `kubelet`. Build the
   kubelet from the branch for your OpenShift version, from a clean tree, with
@@ -57,8 +58,9 @@ AIX: 7.2 or later (the agent checks `oslevel -s` and refuses to start on older l
 
 ## 1. Install AMCO (once per cluster)
 
-No AMCO image is published. Build one, push it to a registry that the cluster
-can pull from, and install AMCO with it:
+With a release of AIXShift, push its image to a registry that the cluster can pull
+from and apply its manifests, as its README describes. From this repository, build
+an image, push it, and install AMCO with it:
 
 ```
 make image  IMAGE=registry.example.com/me/amco:v1

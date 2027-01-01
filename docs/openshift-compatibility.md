@@ -106,7 +106,7 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
 - **Logs are not rotated.** The logs of containerd, the kubelet, the agent and the
   service proxy in `/var/log` grow until the service is started again. SRC empties
   them then, except for the kubelet's: its former log stays as `kubelet.log.old`.
-- **No run on OpenShift yet.** See below.
+- **No run in a full OpenShift cluster yet.** See below.
 
 ## What has been run
 
@@ -129,10 +129,23 @@ cluster (kind) with OpenShift's custom resource definitions:
 - The refusals of the admission policy, and of the kubelet for a Linux pod that
   tolerates everything.
 
-OpenShift itself was not there: its operators, SCC admission, OVN-Kubernetes, the
-service CA, the DNS operator, the internal registry, Routes and monitoring are
-untested with AIX nodes. So are AIX 7.3 and POWER hardware, more than one AIX node,
-and load.
+The same day also with the AIX kubelet 4.20 (v1.33.13) in MicroShift 4.20, built from
+OKD. It has OpenShift's API server, DNS, router and service CA, but no cluster
+operators:
+
+- SCC admission: pods admitted under `aix-restricted`, with the uid from the range
+  of the namespace.
+- A Route to an `aix-host` pod, through OpenShift's router.
+- The certificate of the service gateway from OpenShift's service CA.
+- The list above, except for the pull through a mirror, `oc logs --previous`, restarts of
+  containerd under running pods, and power cuts.
+
+Both runs can be repeated with the scripts in
+[aixshift](https://github.com/reuna-labs-oss/aixshift/tree/main/lab).
+
+A full OpenShift cluster was not there: its operators, OVN-Kubernetes, the internal
+registry and monitoring are untested with AIX nodes. So are AIX 7.3 and POWER
+hardware, more than one AIX node, and load.
 
 ## Limits that need changes outside AMCO
 

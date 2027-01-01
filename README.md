@@ -23,8 +23,10 @@ modified. See:
   AMCO adds to the cluster, what works unchanged, what to expect, and the
   support boundary (OpenShift 4.20 and 5.0).
 
-> Status: pre-pilot. An AIX 7.2 node in an emulator has joined a Kubernetes
-> cluster with AMCO and run pods, but not an OpenShift cluster; see
+> Status: developer preview, released as part of
+> [AIXShift](https://github.com/reuna-labs-oss/aixshift). An AIX 7.2 node in an
+> emulator has joined a Kubernetes 1.36 cluster and MicroShift 4.20 with AMCO and run
+> pods, but not a full OpenShift cluster; see
 > [what has been run](docs/openshift-compatibility.md#what-has-been-run). The
 > operator, the agent, the CSR approver and the admission policy are covered by
 > unit tests, and the policy is evaluated with the kube-apiserver's own CEL engine

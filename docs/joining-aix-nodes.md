@@ -251,5 +251,9 @@ oc -n aix-machine-config-operator patch configmap aix-instances --type json \
 ./install-service-proxy.sh -u; ./install-kubelet.sh -u; ./install-agent.sh -u; ./install-containerd.sh -u
 ```
 
+The last command also deletes the credentials of the node (kubeconfigs,
+certificates and the pull secret). Without that, the node could not join another
+cluster: a kubelet that has certificates never uses a new bootstrap kubeconfig.
+
 Deleting the Node object is also how a node re-joins after losing its
 certificates. AMCO never lets the bootstrap token take over an existing node.

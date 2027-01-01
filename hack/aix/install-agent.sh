@@ -12,7 +12,9 @@
 #       (create it with hack/agent-kubeconfig.sh)
 #   -n  Kubernetes node name (default: the hostname in lower case, as the
 #       kubelet registers it; pass the kubelet's --hostname-override if set)
-#   -u  uninstall (stops and removes the subsystem; files are left in place)
+#   -u  uninstall: stop and remove the subsystem, and delete the credentials
+#       that it used and wrote (its kubeconfig and the cluster's pull secret).
+#       Other files are left in place.
 #
 # Everything after "--" is appended to the agent arguments, e.g. "-- --v=4".
 set -eu
@@ -37,7 +39,7 @@ while getopts "b:k:n:u" opt; do
 	k) kubeconfig=$OPTARG ;;
 	n) node=$OPTARG ;;
 	u) uninstall=1 ;;
-	*) sed -n '3,17p' "$0"; exit 2 ;;
+	*) sed -n '3,19p' "$0"; exit 2 ;;
 	esac
 done
 shift $((OPTIND - 1))
@@ -76,7 +78,8 @@ start_subsystem() {
 if [ $uninstall -eq 1 ]; then
 	rmitab $SUBSYS >/dev/null 2>&1 || true
 	remove_subsystem
-	echo "removed SRC subsystem $SUBSYS and its inittab entry ($BIN and $CONF_DIR left in place)"
+	rm -f $KUBECONFIG_PATH /var/lib/kubelet/config.json
+	echo "removed SRC subsystem $SUBSYS, its inittab entry and credentials ($BIN and other files left in place)"
 	exit 0
 fi
 

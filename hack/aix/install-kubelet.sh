@@ -14,7 +14,10 @@
 #       the aix-instances ConfigMap or its serving certificate is not approved
 #   -n  node name (default: the host name in lower case); must be the
 #       aix-instances key
-#   -u  uninstall (stops and removes the subsystem; files are left in place)
+#   -u  uninstall: stop and remove the subsystem, and delete what identifies
+#       the node to the cluster (kubeconfigs and certificates). A
+#       kubelet that finds them never uses a new bootstrap kubeconfig, so the
+#       node could not join another cluster. Other files are left in place.
 set -eu
 
 BIN_DIR=/opt/kubernetes/bin
@@ -42,7 +45,7 @@ while getopts "b:k:i:n:u" opt; do
 	i) ip=$OPTARG ;;
 	n) node=$OPTARG ;;
 	u) uninstall=1 ;;
-	*) sed -n '3,18p' "$0"; exit 2 ;;
+	*) sed -n '3,21p' "$0"; exit 2 ;;
 	esac
 done
 shift $((OPTIND - 1))
@@ -81,7 +84,9 @@ start_subsystem() {
 if [ $uninstall -eq 1 ]; then
 	rmitab $SUBSYS >/dev/null 2>&1 || true
 	remove_subsystem
-	echo "removed SRC subsystem $SUBSYS and its inittab entry ($BIN and its files left in place)"
+	rm -f $BOOTSTRAP $KUBECONFIG_PATH
+	rm -rf $CERT_DIR
+	echo "removed SRC subsystem $SUBSYS, its inittab entry and the node's credentials ($BIN and other files left in place)"
 	exit 0
 fi
 
@@ -95,6 +100,9 @@ chmod 0755 $BIN.new
 mv $BIN.new $BIN
 cp "$bootstrap" $BOOTSTRAP
 chmod 0600 $BOOTSTRAP
+if [ -f $KUBECONFIG_PATH ]; then
+	echo "keeping the identity of this node in $KUBECONFIG_PATH; to join another cluster, run $0 -u first"
+fi
 
 # After a crash of the node, containerd first removes what is left of its
 # containers, which can take minutes. The kubelet does not wait for it: it exits,

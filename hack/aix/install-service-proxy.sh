@@ -28,6 +28,7 @@ KUBECONFIG_PATH=$CONF_DIR/kubeconfig
 STATE_DIR=/var/lib/amco
 LOG=/var/log/aix-service-proxy.log
 SUBSYS=aix-service-proxy
+INITTAB_ID=aixsvcproxy	# at most 14 characters, so not $SUBSYS
 GROUP=kubernetes
 # Seconds to stop in before it is killed.
 STOP_TIMEOUT=15
@@ -79,7 +80,7 @@ start_subsystem() {
 }
 
 if [ $uninstall -eq 1 ]; then
-	rmitab $SUBSYS >/dev/null 2>&1 || true
+	rmitab $INITTAB_ID >/dev/null 2>&1 || true
 	remove_subsystem
 	# The proxy leaves its lo0 aliases in place when it stops (so a restart
 	# does not disturb clients); remove them now.
@@ -118,8 +119,8 @@ mkssys -s $SUBSYS -G $GROUP -p $BIN -a "$args" -u 0 \
 	-i /dev/null -o $LOG -e $LOG
 
 # Start at boot once TCP/IP is up (the proxy needs the API server).
-entry="$SUBSYS:2:once:/usr/bin/startsrc -s $SUBSYS >/dev/console 2>&1"
-if lsitab $SUBSYS >/dev/null 2>&1; then
+entry="$INITTAB_ID:2:once:/usr/bin/startsrc -s $SUBSYS >/dev/console 2>&1"
+if lsitab $INITTAB_ID >/dev/null 2>&1; then
 	chitab "$entry"
 else
 	mkitab -i rctcpip "$entry"

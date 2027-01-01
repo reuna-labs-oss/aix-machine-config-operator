@@ -1,17 +1,35 @@
 # aix-pods: what an AIX pod may ask for.
 #
 # Kubernetes describes isolation in Linux terms. An AIX node can honour some of
-# it (user and group ids, read-only root, no privilege escalation, host network)
-# and not the rest. This policy refuses, at submission and with a message,
-# every setting that would ask for isolation or privilege AIX cannot provide,
-# rather than letting the pod start and silently get less than it asked for.
-# containerd-aix refuses the same things again when the container is created.
+# it (user and group ids, fsGroup, read-only root, no privilege escalation, host
+# network, and in aix-wpar CPU and memory limits) and not the rest. This policy
+# refuses, at submission and with a message, the settings below, rather than
+# letting the pod start and silently get less than it asked for. The node (the
+# kubelet or containerd-aix) refuses some of them again, but not all.
+#
+#   Both classes: hostNetwork other than true, spec.os, hostPID, hostIPC,
+#     shareProcessNamespace, hostUsers: false, sysctls, privileged, added
+#     capabilities, procMount: Unmasked, Localhost seccomp and AppArmor profiles,
+#     SELinux user/role/type, windowsOptions, tty, volumeDevices, mount
+#     propagation, emptyDir with a medium or a sizeLimit, ephemeral-storage
+#     limits, pod-level limits, resizing a running pod.
+#   aix-host also: CPU and memory limits, uid 0, gid 0 in any role, volumes
+#     mounted over the directories it shares with the host.
+#
+# Accepted without effect, because OpenShift and common charts set them on every
+# pod: seccomp RuntimeDefault/Unconfined, AppArmor RuntimeDefault/Unconfined, an
+# SELinux MCS level alone and dropped capabilities. In aix-host, CPU and memory
+# requests only steer the scheduler.
+#
+# Not refused, and different from Linux: aix-host has no namespaces at all. Its
+# containers see the processes and the SysV IPC of the node and of other
+# aix-host pods, whether or not hostPID and hostIPC are set. Use aix-wpar where
+# that matters.
 #
 # It also closes the one new privilege AMCO introduces: the aix-restricted SCC
 # allows the host network, so a pod admitted under it must be an AIX pod.
 #
-# Accepted and ignored on AIX: seccomp RuntimeDefault/Unconfined, AppArmor
-# RuntimeDefault/Unconfined, an SELinux MCS level alone, dropped capabilities.
+# Tests: hack/policy-check (make policy-test).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -23,14 +41,15 @@ spec:
     - apiGroups: [""]
       apiVersions: ["v1"]
       operations: ["CREATE", "UPDATE"]
-      resources: ["pods", "pods/ephemeralcontainers"]
+      resources: ["pods", "pods/ephemeralcontainers", "pods/resize"]
   matchConditions:
-  # Pod specs are immutable after creation except for ephemeral containers,
-  # so updates to existing pods (labels, finalizers) are not re-judged.
+  # Pod specs are immutable after creation except for ephemeral containers and
+  # resources, which have subresources of their own, so updates to existing pods
+  # (labels, finalizers) are not re-judged.
   - name: create-or-ephemeral
     expression: >-
       request.operation == 'CREATE' ||
-      (has(request.subResource) && request.subResource == 'ephemeralcontainers')
+      (has(request.subResource) && request.subResource in ['ephemeralcontainers', 'resize'])
   variables:
   - name: aixClass
     expression: >-
@@ -52,6 +71,8 @@ spec:
       object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])
   - name: ephemeral
     expression: "has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : []"
+  - name: volumes
+    expression: "has(object.spec.volumes) ? object.spec.volumes : []"
   - name: psc
     expression: "has(object.spec.securityContext) ? object.spec.securityContext : {}"
   - name: podUID
@@ -75,7 +96,30 @@ spec:
   - expression: >-
       !variables.aixClass ||
       (!(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC))
-    message: AIX pods cannot share the host's processes or IPC (hostPID, hostIPC)
+    message: >-
+      hostPID and hostIPC are not supported on AIX: aix-wpar always separates processes and IPC
+      from the host, and aix-host always shares them
+  - expression: >-
+      !variables.aixClass || !has(object.spec.shareProcessNamespace) || !object.spec.shareProcessNamespace
+    message: AIX pods cannot share a process namespace between their containers (shareProcessNamespace)
+  - expression: "!variables.aixClass || !has(object.spec.os)"
+    message: >-
+      AIX pods must leave spec.os unset: Kubernetes knows only linux and windows there, and the
+      AIX kubelet refuses both. The RuntimeClass places the pod on an AIX node
+  - expression: >-
+      !variables.aixClass || !(has(request.subResource) && request.subResource == 'resize')
+    message: the resources of a running AIX pod cannot be changed; delete it and create it again
+  - expression: >-
+      !variables.aixClass || !has(object.spec.resources) || !has(object.spec.resources.limits) ||
+      size(object.spec.resources.limits) == 0
+    message: AIX cannot limit a pod as a whole; set resource limits on the containers instead
+  - expression: >-
+      !variables.aixClass ||
+      variables.volumes.all(v, !has(v.emptyDir) ||
+        ((!has(v.emptyDir.medium) || v.emptyDir.medium == '') && !has(v.emptyDir.sizeLimit)))
+    message: >-
+      emptyDir volumes on AIX are plain directories: a medium (Memory, HugePages) and a sizeLimit
+      are not supported
   - expression: "!variables.aixClass || !has(object.spec.hostUsers) || object.spec.hostUsers"
     message: "AIX cannot remap user ids; hostUsers: false is not supported"
   - expression: >-
@@ -133,6 +177,47 @@ spec:
          (!has(c.securityContext.seLinuxOptions.user) && !has(c.securityContext.seLinuxOptions.role) &&
           !has(c.securityContext.seLinuxOptions.type))))
     message: AIX has no SELinux; only an MCS level (which is ignored) may be set
+  - expression: >-
+      !variables.aixClass ||
+      (variables.containers.all(c, !has(c.tty) || !c.tty) &&
+       variables.ephemeral.all(c, !has(c.tty) || !c.tty))
+    message: "AIX containers cannot have a terminal (tty: true)"
+  - expression: >-
+      !variables.aixClass ||
+      variables.containers.all(c, !has(c.volumeDevices) || size(c.volumeDevices) == 0)
+    message: raw block volumes (volumeDevices) are not supported on AIX
+  - expression: >-
+      !variables.aixClass ||
+      (variables.containers.all(c, !has(c.volumeMounts) ||
+         c.volumeMounts.all(m, !has(m.mountPropagation) || m.mountPropagation == 'None')) &&
+       variables.ephemeral.all(c, !has(c.volumeMounts) ||
+         c.volumeMounts.all(m, !has(m.mountPropagation) || m.mountPropagation == 'None')))
+    message: AIX has no mount propagation; only mountPropagation None is supported
+  - expression: >-
+      !variables.aixClass ||
+      variables.containers.all(c, !has(c.resources) || !has(c.resources.limits) ||
+        !('ephemeral-storage' in c.resources.limits))
+    message: >-
+      ephemeral-storage limits are not enforced on AIX; remove them (a LimitRange in the namespace
+      may have added them)
+  # Limits of the aix-host class. A WPAR has its own WLM class; a process in the
+  # global environment does not.
+  - expression: >-
+      !variables.hostClass ||
+      variables.containers.all(c, !has(c.resources) || !has(c.resources.limits) ||
+        !('cpu' in c.resources.limits || 'memory' in c.resources.limits))
+    message: >-
+      aix-host cannot enforce CPU and memory limits; remove them (a LimitRange in the namespace
+      may have added them) or use the aix-wpar RuntimeClass, which enforces them
+  - expression: >-
+      !variables.hostClass ||
+      (variables.containers.all(c, !has(c.volumeMounts) ||
+         c.volumeMounts.all(m, !m.mountPath.matches('^/*(usr|opt|proc)(/.*)?$|^/*(dev)?/*$'))) &&
+       variables.ephemeral.all(c, !has(c.volumeMounts) ||
+         c.volumeMounts.all(m, !m.mountPath.matches('^/*(usr|opt|proc)(/.*)?$|^/*(dev)?/*$'))))
+    message: >-
+      aix-host containers share /usr, /opt and /proc with the host and get /dev from the runtime;
+      a volume cannot be mounted there or over /
   # aix-host runs containers in the global environment, where uid 0 is the
   # host's root and gid 0 is AIX's "system" group. OpenShift's SCCs assign a
   # uid but no gid, so the gid has to be chosen explicitly.

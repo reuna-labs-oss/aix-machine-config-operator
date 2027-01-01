@@ -1,17 +1,10 @@
-//go:build ignore
-
-// Command policy-check evaluates manifests/12-aix-pod-admission-policy.yaml
-// with the kube-apiserver's own ValidatingAdmissionPolicy engine against a
-// table of OpenShift-shaped pods, without a cluster.
+// Package policycheck evaluates manifests/12-aix-pod-admission-policy.yaml with
+// the kube-apiserver's own ValidatingAdmissionPolicy engine against a table of
+// OpenShift-shaped pods, without a cluster. It is a module of its own because
+// AMCO does not vendor k8s.io/apiserver:
 //
-// AMCO does not vendor k8s.io/apiserver, so run it from a checkout that does,
-// for example openshift/machine-config-operator:
-//
-//	mkdir <mco>/zz-policy-check && cp hack/policy-check/main.go <mco>/zz-policy-check/
-//	(cd <mco> && go run ./zz-policy-check $PWD/manifests/12-aix-pod-admission-policy.yaml)
-//
-// Every case prints PASS or FAIL; the exit status is non-zero on any FAIL.
-package main
+//	make policy-test
+package policycheck
 
 import (
 	"bytes"
@@ -19,9 +12,11 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"testing"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/admission"
@@ -91,12 +86,36 @@ func base(rc string) *corev1.Pod {
 
 func mod(p *corev1.Pod, f func(*corev1.Pod)) *corev1.Pod { f(p); return p }
 
-func main() {
-	data, _ := os.ReadFile(os.Args[1])
+// hostPod is a pod that the aix-host class admits.
+func hostPod() *corev1.Pod {
+	return mod(base("aix-host"), func(p *corev1.Pod) { p.Spec.SecurityContext.RunAsGroup = ptr.To[int64](1000680000) })
+}
+
+func limits(names ...corev1.ResourceName) corev1.ResourceRequirements {
+	l := corev1.ResourceList{}
+	for _, n := range names {
+		l[n] = resource.MustParse("1")
+	}
+	return corev1.ResourceRequirements{Limits: l}
+}
+
+func mount(path string) []corev1.VolumeMount {
+	return []corev1.VolumeMount{{Name: "v", MountPath: path}}
+}
+
+func emptyDir(e corev1.EmptyDirVolumeSource) []corev1.Volume {
+	return []corev1.Volume{{Name: "v", VolumeSource: corev1.VolumeSource{EmptyDir: &e}}}
+}
+
+func TestAIXPodsPolicy(t *testing.T) {
+	data, err := os.ReadFile("../../manifests/12-aix-pod-admission-policy.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
 	docs := bytes.Split(data, []byte("\n---\n"))
 	var p admissionv1.ValidatingAdmissionPolicy
 	if err := yaml.UnmarshalStrict(docs[0], &p); err != nil {
-		panic(err)
+		t.Fatal(err)
 	}
 	v := compile(&p)
 	authz := authorizer.AuthorizerFunc(func(context.Context, authorizer.Attributes) (authorizer.Decision, string, error) {
@@ -160,44 +179,85 @@ func main() {
 			p.Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "dbg", Image: "x", SecurityContext: &corev1.SecurityContext{Privileged: ptr.To(true)}}}}
 		}), deny: "privileged"},
 		{name: "plain UPDATE of a non-conforming pod is not re-judged", op: admission.Update, pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.HostNetwork = false })},
+		{name: "aix-wpar CPU and memory limits allowed", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.Containers[0].Resources = limits("cpu", "memory") })},
+		{name: "aix-host without limits allowed", pod: hostPod()},
+		{name: "aix-host requests allowed", pod: mod(hostPod(), func(p *corev1.Pod) {
+			p.Spec.Containers[0].Resources = corev1.ResourceRequirements{Requests: limits("cpu", "memory").Limits}
+		})},
+		{name: "aix-host CPU limit denied", pod: mod(hostPod(), func(p *corev1.Pod) { p.Spec.Containers[0].Resources = limits("cpu") }), deny: "CPU and memory limits"},
+		{name: "aix-host init container memory limit denied", pod: mod(hostPod(), func(p *corev1.Pod) {
+			p.Spec.InitContainers = []corev1.Container{{Name: "i", Image: "x", Resources: limits("memory")}}
+		}), deny: "CPU and memory limits"},
+		{name: "linux pod with limits untouched", pod: mod(base(""), func(p *corev1.Pod) { p.Spec.Containers[0].Resources = limits("cpu", "memory", "ephemeral-storage") })},
+		{name: "aix-wpar ephemeral-storage limit denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.Containers[0].Resources = limits("ephemeral-storage") }), deny: "ephemeral-storage"},
+		{name: "aix-wpar pod-level limit denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.Resources = ptr.To(limits("memory")) }), deny: "pod as a whole"},
+		{name: "aix resize denied", op: admission.Update, sub: "resize", pod: base("aix-wpar"), deny: "running AIX pod"},
+		{name: "linux resize untouched", op: admission.Update, sub: "resize", pod: base("")},
+		{name: "aix-host fsGroup allowed", pod: mod(hostPod(), func(p *corev1.Pod) { p.Spec.SecurityContext.FSGroup = ptr.To[int64](2000) })},
+		{name: "aix-host fsGroup 0 denied", pod: mod(hostPod(), func(p *corev1.Pod) { p.Spec.SecurityContext.FSGroup = ptr.To[int64](0) }), deny: "fsGroup"},
+		{name: "aix hostIPC denied", pod: mod(hostPod(), func(p *corev1.Pod) { p.Spec.HostIPC = true }), deny: "hostIPC"},
+		{name: "aix hostPID false allowed", pod: mod(hostPod(), func(p *corev1.Pod) { p.Spec.HostPID = false })},
+		{name: "aix shareProcessNamespace denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.ShareProcessNamespace = ptr.To(true) }), deny: "shareProcessNamespace"},
+		{name: "aix shareProcessNamespace false allowed", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.ShareProcessNamespace = ptr.To(false) })},
+		{name: "aix spec.os linux denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.OS = &corev1.PodOS{Name: corev1.Linux} }), deny: "spec.os"},
+		{name: "aix tty denied", pod: mod(hostPod(), func(p *corev1.Pod) { p.Spec.Containers[0].TTY = true }), deny: "terminal"},
+		{name: "aix ephemeral tty denied", op: admission.Update, sub: "ephemeralcontainers", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
+			p.Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "dbg", Image: "x", TTY: true}}}
+		}), deny: "terminal"},
+		{name: "aix volumeDevices denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
+			p.Spec.Containers[0].VolumeDevices = []corev1.VolumeDevice{{Name: "v", DevicePath: "/dev/x"}}
+		}), deny: "volumeDevices"},
+		{name: "aix mount propagation denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
+			p.Spec.Containers[0].VolumeMounts = mount("/data")
+			p.Spec.Containers[0].VolumeMounts[0].MountPropagation = ptr.To(corev1.MountPropagationHostToContainer)
+		}), deny: "mountPropagation"},
+		{name: "aix emptyDir allowed", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.Volumes = emptyDir(corev1.EmptyDirVolumeSource{}) })},
+		{name: "aix emptyDir in memory denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
+			p.Spec.Volumes = emptyDir(corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory})
+		}), deny: "emptyDir"},
+		{name: "aix emptyDir sizeLimit denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
+			p.Spec.Volumes = emptyDir(corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse("1Gi"))})
+		}), deny: "sizeLimit"},
+		{name: "aix-wpar mount below /opt allowed", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { p.Spec.Containers[0].VolumeMounts = mount("/opt/app/data") })},
+		{name: "aix-host mounts elsewhere allowed", pod: mod(hostPod(), func(p *corev1.Pod) {
+			p.Spec.Containers[0].VolumeMounts = append(append(mount("/data"), mount("/usrdata")...), mount("/dev/shm2")...)
+		})},
 	}
-	fail := 0
+	for _, path := range []string{"/", "/usr", "/opt/app/data", "/proc/x", "/dev", "/dev/"} {
+		cases = append(cases, tc{name: "aix-host mount at " + path + " denied", pod: mod(hostPod(), func(p *corev1.Pod) { p.Spec.Containers[0].VolumeMounts = mount(path) }), deny: "share /usr, /opt and /proc"})
+	}
 	for _, c := range cases {
-		op := c.op
-		if op == "" {
-			op = admission.Create
-		}
-		var old *corev1.Pod
-		if op == admission.Update {
-			old = c.pod.DeepCopy()
-		}
-		gvk := schema.GroupVersionKind{Version: "v1", Kind: "Pod"}
-		gvr := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
-		attrs := admission.NewAttributesRecord(c.pod, nil, gvk, "ns", "p", gvr, c.sub, op, nil, false, &user.DefaultInfo{Name: "u"})
-		if old != nil {
-			attrs = admission.NewAttributesRecord(c.pod, old, gvk, "ns", "p", gvr, c.sub, op, nil, false, &user.DefaultInfo{Name: "u"})
-		}
-		va := &admission.VersionedAttributes{Attributes: attrs, VersionedKind: gvk, VersionedObject: admission.NewLazyObject(c.pod)}
-		if old != nil {
-			va.VersionedOldObject = admission.NewLazyObject(old)
-		}
-		res := v.Validate(context.Background(), gvr, va, nil, nil, celconfig.RuntimeCELCostBudget, authz)
-		var denies []string
-		for _, d := range res.Decisions {
-			if d.Action != validating.ActionAdmit {
-				denies = append(denies, fmt.Sprintf("[%s] %s", d.Action, d.Message))
+		t.Run(c.name, func(t *testing.T) {
+			op := c.op
+			if op == "" {
+				op = admission.Create
 			}
-		}
-		got := strings.Join(denies, " | ")
-		ok := (c.deny == "" && got == "") || (c.deny != "" && strings.Contains(got, c.deny))
-		mark := "PASS"
-		if !ok {
-			mark = "FAIL"
-			fail++
-		}
-		fmt.Printf("%s %-60s %s\n", mark, c.name, got)
-	}
-	if fail > 0 {
-		os.Exit(1)
+			var old *corev1.Pod
+			if op == admission.Update {
+				old = c.pod.DeepCopy()
+			}
+			gvk := schema.GroupVersionKind{Version: "v1", Kind: "Pod"}
+			gvr := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+			attrs := admission.NewAttributesRecord(c.pod, nil, gvk, "ns", "p", gvr, c.sub, op, nil, false, &user.DefaultInfo{Name: "u"})
+			if old != nil {
+				attrs = admission.NewAttributesRecord(c.pod, old, gvk, "ns", "p", gvr, c.sub, op, nil, false, &user.DefaultInfo{Name: "u"})
+			}
+			va := &admission.VersionedAttributes{Attributes: attrs, VersionedKind: gvk, VersionedObject: c.pod}
+			if old != nil {
+				va.VersionedOldObject = old
+			}
+			res := v.Validate(context.Background(), gvr, va, nil, nil, celconfig.RuntimeCELCostBudget, authz)
+			var denies []string
+			for _, d := range res.Decisions {
+				if d.Action != validating.ActionAdmit {
+					denies = append(denies, fmt.Sprintf("[%s] %s", d.Action, d.Message))
+				}
+			}
+			got := strings.Join(denies, " | ")
+			ok := (c.deny == "" && got == "") || (c.deny != "" && strings.Contains(got, c.deny))
+			if !ok {
+				t.Errorf("want denial %q (empty: allowed), got %q", c.deny, got)
+			}
+		})
 	}
 }

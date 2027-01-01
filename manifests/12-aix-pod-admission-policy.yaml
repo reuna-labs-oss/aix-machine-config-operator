@@ -61,6 +61,19 @@ spec:
     expression: >-
       request.operation == 'CREATE' ||
       (has(request.subResource) && request.subResource in ['ephemeralcontainers', 'resize'])
+  # Only pods that have to do with AIX go any further. So an error in a rule
+  # below, with failurePolicy Fail, cannot keep any other pod from starting.
+  # The same three tests as the variables aixClass, aixSCC and targetsAIX, which
+  # cannot be used here.
+  - name: concerns-aix
+    expression: >-
+      (has(object.spec.runtimeClassName) && object.spec.runtimeClassName in ['aix-wpar', 'aix-host']) ||
+      (has(object.metadata.annotations) && 'openshift.io/scc' in object.metadata.annotations &&
+       object.metadata.annotations['openshift.io/scc'] == 'aix-restricted') ||
+      (has(object.spec.nodeSelector) && 'kubernetes.io/os' in object.spec.nodeSelector &&
+       object.spec.nodeSelector['kubernetes.io/os'] == 'aix') ||
+      (has(object.spec.tolerations) &&
+       object.spec.tolerations.exists(t, has(t.key) && t.key == 'os' && has(t.value) && t.value == 'aix'))
   variables:
   - name: aixClass
     expression: >-

@@ -271,3 +271,59 @@ func TestAIXPodsPolicy(t *testing.T) {
 		})
 	}
 }
+
+// A mistake in a rule must not keep the rest of the cluster from starting pods:
+// with failurePolicy Fail an error is a refusal. So here every rule fails.
+func TestBrokenRuleOnlyConcernsAIX(t *testing.T) {
+	data, err := os.ReadFile("../../manifests/12-aix-pod-admission-policy.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p admissionv1.ValidatingAdmissionPolicy
+	if err := yaml.UnmarshalStrict(bytes.Split(data, []byte("\n---\n"))[0], &p); err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.Validations = []admissionv1.Validation{{Expression: "object.spec.noSuchField == 1"}}
+	v := compile(&p)
+	authz := authorizer.AuthorizerFunc(func(context.Context, authorizer.Attributes) (authorizer.Decision, string, error) {
+		return authorizer.DecisionAllow, "", nil
+	})
+	tolerate := func(t corev1.Toleration) *corev1.Pod {
+		return mod(base(""), func(p *corev1.Pod) { p.Spec.Tolerations = []corev1.Toleration{t} })
+	}
+	for _, c := range []struct {
+		name   string
+		pod    *corev1.Pod
+		refuse bool
+	}{
+		{"bare pod", &corev1.Pod{}, false},
+		{"ordinary pod", base(""), false},
+		{"other annotations, no SCC", mod(base(""), func(p *corev1.Pod) { p.Annotations["a"] = "b" }), false},
+		{"other SCC", mod(base(""), func(p *corev1.Pod) { p.Annotations["openshift.io/scc"] = "privileged" }), false},
+		{"other RuntimeClass", mod(base(""), func(p *corev1.Pod) { p.Spec.RuntimeClassName = ptr.To("gvisor") }), false},
+		{"system pod for Linux that tolerates everything", mod(tolerate(corev1.Toleration{Operator: "Exists"}), func(p *corev1.Pod) {
+			p.Spec.NodeSelector = map[string]string{"kubernetes.io/os": "linux"}
+		}), false},
+		{"node selector without os", mod(base(""), func(p *corev1.Pod) { p.Spec.NodeSelector = map[string]string{"x": "y"} }), false},
+		{"toleration without value", tolerate(corev1.Toleration{Key: "os", Operator: "Exists"}), false},
+		{"aix-wpar", &corev1.Pod{Spec: corev1.PodSpec{RuntimeClassName: ptr.To("aix-wpar")}}, true},
+		{"aix-host", &corev1.Pod{Spec: corev1.PodSpec{RuntimeClassName: ptr.To("aix-host")}}, true},
+		{"aix-restricted SCC", mod(base(""), func(p *corev1.Pod) { p.Annotations["openshift.io/scc"] = "aix-restricted" }), true},
+		{"selects AIX", mod(base(""), func(p *corev1.Pod) { p.Spec.NodeSelector = map[string]string{"kubernetes.io/os": "aix"} }), true},
+		{"tolerates AIX", tolerate(corev1.Toleration{Key: "os", Operator: "Equal", Value: "aix"}), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			gvk := schema.GroupVersionKind{Version: "v1", Kind: "Pod"}
+			gvr := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+			attrs := admission.NewAttributesRecord(c.pod, nil, gvk, "ns", "p", gvr, "", admission.Create, nil, false, &user.DefaultInfo{Name: "u"})
+			res := v.Validate(context.Background(), gvr, &admission.VersionedAttributes{Attributes: attrs, VersionedKind: gvk, VersionedObject: c.pod}, nil, nil, celconfig.RuntimeCELCostBudget, authz)
+			refused := false
+			for _, d := range res.Decisions {
+				refused = refused || d.Action != validating.ActionAdmit
+			}
+			if refused != c.refuse {
+				t.Errorf("refused: %v, want %v (%+v)", refused, c.refuse, res.Decisions)
+			}
+		})
+	}
+}

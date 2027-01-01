@@ -106,6 +106,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	if !a.NoPullSecret {
 		go a.pullSecretLoop(ctx, a.Interval)
 	}
+	// Get blocks while there is nothing to do; without this, a stop would wait
+	// for the next interval.
+	go func() {
+		<-ctx.Done()
+		a.queue.ShutDown()
+	}()
 	klog.Infof("agent watching node %s", a.NodeName)
 	for {
 		key, quit := a.queue.Get()

@@ -9,8 +9,9 @@
 #
 #   Both classes: hostNetwork other than true, spec.os, hostPID, hostIPC,
 #     shareProcessNamespace, hostUsers: false, sysctls, privileged, added
-#     capabilities, dropped ones for uid 0, procMount: Unmasked, Localhost seccomp and AppArmor profiles,
-#     SELinux user/role/type, windowsOptions, tty, volumeDevices, mount
+#     capabilities, dropped ones for uid 0, procMount: Unmasked (AIX masks nothing
+#     in /proc, so it would have no effect), Localhost seccomp and AppArmor
+#     profiles, SELinux user/role/type, windowsOptions, tty, volumeDevices, mount
 #     propagation, emptyDir with a medium or a sizeLimit, ephemeral-storage
 #     limits, pod-level limits, resizing a running pod.
 #   aix-host also: CPU and memory limits, uid 0, gid 0 in any role, volumes
@@ -24,9 +25,11 @@
 #     names no uid, the image decides, and only the runtime can refuse it.
 #   - in aix-host, CPU and memory requests, which only steer the scheduler.
 #
-# containerd-aix is being changed to refuse the same settings (and pids limits in
-# aix-host) itself. That part is not finished or tested yet; do not rely on it
-# for pods that bypass this policy.
+# containerd-aix itself refuses most of what it is told about: privileged, added
+# capabilities, dropped ones for uid 0, sysctls, Localhost seccomp profiles, tty,
+# mount propagation, cpusets, hostPID and hostIPC in aix-wpar, CPU, memory and
+# pids limits in aix-host, and uid 0 there. See docs/aix.md in that repository.
+# That needs a build from its refresh-2026-12 branch or later.
 #
 # Not refused, and different from Linux: aix-host has no namespaces at all. Its
 # containers see the processes and the SysV IPC of the node and of other
@@ -177,7 +180,9 @@ spec:
        variables.ephemeral.all(c, !has(c.securityContext) ||
          ((!has(c.securityContext.procMount) || c.securityContext.procMount != 'Unmasked') &&
           !has(c.securityContext.windowsOptions))))
-    message: procMount Unmasked and windowsOptions are not supported on AIX
+    message: >-
+      windowsOptions cannot be set on AIX pods, and procMount Unmasked has no effect there:
+      AIX masks nothing in /proc
   - expression: >-
       !variables.aixClass ||
       (variables.containers.all(c, !has(c.securityContext) ||

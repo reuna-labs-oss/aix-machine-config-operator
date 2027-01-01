@@ -62,8 +62,8 @@ modified. See:
   * **containerd drop-in** (`/etc/containerd/conf.d/50-amco.toml`):
     containerd is restarted.
   * **Runtime handlers** (`/etc/containerd/conf.d/10-amco-runtimes.toml`,
-    `/etc/containerd/aix/aix-host.toml`): the `aix-wpar` and `aix-host`
-    handlers that the AIX RuntimeClasses name. containerd is restarted.
+    `/etc/containerd/aix/aix-wpar.toml`, `/etc/containerd/aix/aix-host.toml`):
+    the `aix-wpar` and `aix-host` handlers that the AIX RuntimeClasses name. containerd is restarted.
   * **Kubelet config** (`/etc/kubernetes/kubelet.conf`): the node is
     drained, then the kubelet is restarted.
 

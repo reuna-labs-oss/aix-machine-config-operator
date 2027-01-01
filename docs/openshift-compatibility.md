@@ -76,19 +76,20 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
 ## Gaps on the AIX side (ours to close)
 
 - **Resource metrics.** The AIX kubelet answers `/stats/summary` and
-  `/metrics/resource`, but reports only filesystem stats for the node and no
-  pod or container stats: node CPU and memory are not collected yet, and
-  containerd-aix returns no container stats. As a result:
+  `/metrics/resource`, but reports only filesystem stats for the node: its CPU
+  and memory are not collected yet. containerd-aix does report the CPU time and
+  memory of containers, but the kubelet has not been tested with that. Until it
+  is, expect that:
   - `oc adm top` and metrics-server show nothing for AIX nodes and pods;
   - HorizontalPodAutoscalers on AIX workloads have no data;
   - the kubelet cannot evict pods on memory pressure.
 
-  Fixing this needs node statistics from libperfstat and a containerd-aix
-  stats handler.
-- **`oc exec`, `oc rsh` and `oc port-forward`** go through the kubelet's port
-  10250 to containerd-aix, whose support for them is being written. Until it is
-  in the containerd-aix you install, they fail. Exec probes and lifecycle hooks
-  need the same. There is no terminal support: `tty: true` is refused.
+  Fixing this needs node statistics from libperfstat.
+- **`oc exec` and `oc port-forward`** go through the kubelet's port 10250 to
+  containerd-aix. Its side works on AIX 7.2, tested with a CRI client and not yet
+  through a kubelet; exec probes and lifecycle hooks use the same calls.
+  Port-forwarding works for `aix-host` pods only. There is no terminal support:
+  `tty: true` is refused, and so are `oc rsh` and `oc exec -t`.
 - **No network in `aix-wpar`.** A container there is not on the node's network,
   although its pod must set `hostNetwork: true`. Tested on AIX 7.2: a listener in
   a WPAR without an address cannot be reached from the node, and a running WPAR
@@ -104,8 +105,8 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
   accepted, because most pods have them, but give no protection on AIX. Dropping
   capabilities is accepted for non-root users and refused for uid 0. The
   admission policy refuses what AIX cannot do (see the head of
-  `manifests/12-aix-pod-admission-policy.yaml`); containerd-aix is being changed
-  to refuse it too, which is not finished or tested yet.
+  `manifests/12-aix-pod-admission-policy.yaml`), and containerd-aix refuses most
+  of it again.
 - **No graceful node shutdown.** The AIX kubelet does not notice that the node is
   going down, so a `KubeletConfig` that sets it is refused for AIX pools. Drain
   the node before a shutdown.

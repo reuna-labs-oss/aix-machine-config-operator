@@ -169,6 +169,7 @@ func TestRenderKubeletRejects(t *testing.T) {
 		"cgroupDriver is not allowed": `{"cgroupDriver": "systemd"}`,
 		"cgroupsPerQOS cannot be set": `{"cgroupsPerQOS": true}`,
 		"podPidsLimit cannot be set":  `{"podPidsLimit": 100}`,
+		"graceful node shutdown":      `{"shutdownGracePeriod": "60s", "shutdownGracePeriodCriticalPods": "10s"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Render(Inputs{Pool: testPool(), ControllerConfig: testCC(), KubeletConfigs: []*mcfgv1.KubeletConfig{kubeletConfig("x", poolSelector(), raw)}})

@@ -19,6 +19,7 @@ set -eu
 
 BIN_DIR=/opt/kubernetes/bin
 BIN=$BIN_DIR/kubelet
+START=$BIN_DIR/start-kubelet
 CONF=/etc/kubernetes/kubelet.conf
 BOOTSTRAP=/etc/kubernetes/bootstrap-kubeconfig
 KUBECONFIG_PATH=/var/lib/kubelet/kubeconfig
@@ -95,7 +96,30 @@ mv $BIN.new $BIN
 cp "$bootstrap" $BOOTSTRAP
 chmod 0600 $BOOTSTRAP
 
-args="--config=$CONF --bootstrap-kubeconfig=$BOOTSTRAP --kubeconfig=$KUBECONFIG_PATH --cert-dir=$CERT_DIR --node-ip=$ip --hostname-override=$node --v=2"
+# After a crash of the node, containerd first removes what is left of its
+# containers, which can take minutes. The kubelet does not wait for it: it exits,
+# and after a few times SRC does not start it again. So wait here. exec keeps the
+# PID, by which amco-agent recognizes a kubelet that exits right after its start.
+# SRC would empty the log at each start, and stdout and stderr would overwrite
+# each other in it; so open it here and keep the one before.
+cat >$START.new <<'SCRIPT'
+#!/usr/bin/sh
+log=/var/log/kubelet.log
+[ ! -f $log ] || mv $log $log.old
+exec >>$log 2>&1
+socket=/var/run/containerd/containerd.sock
+i=0
+until /usr/bin/perl -MIO::Socket::UNIX -e 'exit !IO::Socket::UNIX->new(Peer => shift)' $socket; do
+	[ $((i % 30)) -eq 0 ] && echo "$(date): waiting for containerd to listen on $socket"
+	i=$((i + 1))
+	sleep 2
+done
+exec "$@"
+SCRIPT
+chmod 0755 $START.new
+mv $START.new $START
+
+args="$BIN --config=$CONF --bootstrap-kubeconfig=$BOOTSTRAP --kubeconfig=$KUBECONFIG_PATH --cert-dir=$CERT_DIR --node-ip=$ip --hostname-override=$node --v=2"
 [ -n "$extra" ] && args="$args $extra"
 
 #   -S -n 15 -f 9   SIGTERM to stop, SIGKILL to force
@@ -103,9 +127,9 @@ args="--config=$CONF --bootstrap-kubeconfig=$BOOTSTRAP --kubeconfig=$KUBECONFIG_
 #   -R              restart on abnormal exit
 #   -Q              single instance
 remove_subsystem
-mkssys -s $SUBSYS -G $GROUP -p $BIN -a "$args" -u 0 \
+mkssys -s $SUBSYS -G $GROUP -p $START -a "$args" -u 0 \
 	-S -n 15 -f 9 -w $STOP_TIMEOUT -R -Q \
-	-i /dev/null -o $LOG -e $LOG
+	-i /dev/null -o /dev/null -e /dev/null
 
 # Start at boot once TCP/IP is up, after containerd's entry if it has one.
 entry="$SUBSYS:2:once:/usr/bin/startsrc -s $SUBSYS >/dev/console 2>&1"

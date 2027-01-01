@@ -23,11 +23,12 @@ modified. See:
   AMCO adds to the cluster, what works unchanged, what to expect, and the
   support boundary (OpenShift 4.20 and 5.0).
 
-> Status: pre-pilot. The operator, the agent, the CSR approver and the
-> admission policy are covered by unit tests. The policy is also evaluated
-> with the kube-apiserver's own CEL engine (`make policy-test`). The agent's
-> unit tests and a standalone `amco-agent apply` have run on AIX 7.2 in an
-> emulator. No AIX node has joined a cluster with AMCO yet.
+> Status: pre-pilot. An AIX 7.2 node in an emulator has joined a Kubernetes
+> cluster with AMCO and run pods, but not an OpenShift cluster; see
+> [what has been run](docs/openshift-compatibility.md#what-has-been-run). The
+> operator, the agent, the CSR approver and the admission policy are covered by
+> unit tests, and the policy is evaluated with the kube-apiserver's own CEL engine
+> (`make policy-test`).
 
 ## How it works
 

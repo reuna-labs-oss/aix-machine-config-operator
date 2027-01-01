@@ -6,17 +6,16 @@ bring-your-own-host Windows node with WMCO. Nothing in OpenShift is patched,
 overridden or set to `Unmanaged`. What gets installed is listed in
 [openshift-compatibility.md](openshift-compatibility.md).
 
-> **Never run as a whole.** No AIX node has joined an OpenShift cluster with
-> this procedure yet, and no pod has run on one through it. What has been run:
+> **Never run on OpenShift.** On 2027-01-01 an AIX 7.2 TL4 node (in an
+> emulator) joined a Kubernetes 1.36.4 cluster with this procedure, step by step,
+> and ran pods, with AMCO, the custom resource definitions of OpenShift and the
+> AIX kubelet 5.0. That cluster was made with kind, not OpenShift. Not covered,
+> because they were missing or had stand-ins: OpenShift's own operators, SCC
+> admission, OVN-Kubernetes, the service CA, the DNS operator, the internal image
+> registry and Routes. Nor have AIX 7.3 or POWER hardware been tried.
 >
-> * on AIX 7.2 (in an emulator): the agent's unit tests, `amco-agent apply` with
->   service restarts, and the `install-containerd.sh` and `install-agent.sh`
->   scripts with a stand-in for containerd; the AIX kubelet 4.20 and
->   containerd-aix running a pod in host mode, without a cluster;
-> * the admission policy, in the kube-apiserver's CEL engine;
-> * unit tests of everything else.
->
-> Steps marked **(never run)** have not been executed in any form.
+> What was run there is listed in
+> [openshift-compatibility.md](openshift-compatibility.md#what-has-been-run).
 
 ## Supported versions
 
@@ -51,6 +50,10 @@ AIX: 7.2 or later (the agent checks `oslevel -s` and refuses to start on older l
   `./openshift-hack/build-aix-kubelet.sh`. The script stamps the release
   version (`v1.33.13`, `v1.36.6`) that OpenShift's skew check reads. Branch
   4.20 needs Go 1.24 or later.
+
+- Space: the file systems of a new AIX are too small. The programs need about
+  400 MB in `/opt`. Images, containers and logs are in `/var`; give it 3 GB more, or
+  make a file system for `/var/lib/containerd`.
 
 ## 1. Install AMCO (once per cluster)
 
@@ -129,7 +132,7 @@ stopsrc -s containerd; startsrc -s containerd
 ./install-kubelet.sh -b ./kubelet -k ./bootstrap-kubeconfig -i 10.20.0.11
 ```
 
-## 5. Watch it join (never run)
+## 5. Watch it join
 
 ```
 oc get csr -w           # two requests per node, approved by AMCO (Reason AMCOApproved)
@@ -143,6 +146,18 @@ pool's configuration and the cluster pull secret
 (`/var/lib/kubelet/config.json`), and from then on it follows every change to
 the cluster's CAs, mirrors, KubeletConfig and ContainerRuntimeConfig, as RHCOS
 nodes do.
+
+A `KubeletConfig` or `ContainerRuntimeConfig` applies to AIX nodes if its
+`machineConfigPoolSelector` matches the labels of the `AIXConfigPool`, not those
+of a `MachineConfigPool`:
+
+```yaml
+  machineConfigPoolSelector:
+    matchLabels: {pools.amco.reuna-labs.io/aix: ""}
+```
+
+What the cluster asks for and AIX nodes cannot do, such as some mirrors, is listed
+in the `status.warnings` of the pool.
 
 Then install the service proxy, which needs the kubelet's client
 certificate, so only after the node has joined. It makes ClusterIP Services
@@ -164,7 +179,7 @@ oc -n aix-machine-config-operator delete secret aix-node-bootstrapper-token
 To add more nodes later, re-apply `manifests/08-node-bootstrapper.yaml`; it
 issues a new token.
 
-## 6. Run a workload (never run)
+## 6. Run a workload
 
 Grant the SCC to the workload's service account, then name an AIX
 RuntimeClass:
@@ -187,6 +202,7 @@ spec:
       serviceAccountName: my-app
       runtimeClassName: aix-host
       hostNetwork: true               # required: no AIX pod network yet
+      dnsPolicy: ClusterFirstWithHostNet   # to resolve the names of Services
       securityContext:
         runAsGroup: 1000680000        # not 0; see below
       containers:

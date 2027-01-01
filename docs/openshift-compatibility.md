@@ -54,8 +54,7 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
   AIX workloads.
 - **Monitoring** scrapes the AIX kubelet like any other (`/metrics`,
   `/metrics/cadvisor`, `/metrics/probes`), on port 10250 with a kubelet-serving
-  certificate, which AMCO approves. The kubelet answers, but without CPU and
-  memory figures of the node, pods or containers (see the gaps below). The
+  certificate, which AMCO approves. The
   CRI-O scrape is already limited to Linux nodes.
 - **Cluster configuration** reaches AIX nodes through AMCO and is reapplied
   when it changes: CA rotation, mirrors, KubeletConfig, ContainerRuntimeConfig,
@@ -77,8 +76,7 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
 
 - **Resource metrics.** The AIX kubelet reports the CPU and memory use of the node
   and of pods in both classes, also in the `/metrics/resource` format that
-  metrics-server reads. Tested on AIX 7.2 with a kubelet and a stand-in for the API
-  server. `oc adm top` and HorizontalPodAutoscalers have not been tried. An
+  metrics-server reads. `oc adm top` and HorizontalPodAutoscalers have not been tried. An
   `aix-wpar` pod's memory includes the AIX services that its WPAR runs.
 - **`oc exec` and `oc port-forward`** go through the kubelet's port 10250 to
   containerd-aix. Exec, `oc logs -f`, exec probes and `postStart` hooks work in
@@ -105,9 +103,36 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
 - **No graceful node shutdown.** The AIX kubelet does not notice that the node is
   going down, so a `KubeletConfig` that sets it is refused for AIX pools. Drain
   the node before a shutdown.
-- **No end-to-end run yet.** Every component is unit tested and builds for
-  AIX, and parts have run on AIX 7.2 in an emulator, but the whole join has not
-  run against a live cluster, on any AIX.
+- **Logs are not rotated.** The logs of containerd, the kubelet, the agent and the
+  service proxy in `/var/log` grow until the service is started again. SRC empties
+  them then, except for the kubelet's: its former log stays as `kubelet.log.old`.
+- **No run on OpenShift yet.** See below.
+
+## What has been run
+
+On 2027-01-01, on AIX 7.2 TL4 in an emulator, in a one-node Kubernetes 1.36.4
+cluster (kind) with OpenShift's custom resource definitions:
+
+- Joining as in [joining-aix-nodes.md](joining-aix-nodes.md), with both certificate
+  requests approved by AMCO.
+- An `aix-host` Deployment with a ConfigMap, a service account token, an `emptyDir`
+  and a readiness probe, pulled from an insecure registry and through an
+  `ImageTagMirrorSet`; a Service in front of it, called from Linux pods.
+- `oc logs` (also `-f` and `--previous`), `oc exec`, `oc cp`, `oc port-forward`;
+  `/metrics/resource` and `/stats/summary` through the API server.
+- An `aix-wpar` pod with limits. It took one and a half minutes to start.
+- Calls from AIX to Services, and cluster DNS ([service-gateway.md](service-gateway.md)).
+- A change of a `KubeletConfig`: drain, restart of the kubelet, uncordon.
+- Restarts of containerd under running pods, a reboot of the node, and two power
+  cuts. The node and its pods came back without help.
+- Volumes of TopoLVM: see `docs/aix.md` in the topolvm-aix repository.
+- The refusals of the admission policy, and of the kubelet for a Linux pod that
+  tolerates everything.
+
+OpenShift itself was not there: its operators, SCC admission, OVN-Kubernetes, the
+service CA, the DNS operator, the internal registry, Routes and monitoring are
+untested with AIX nodes. So are AIX 7.3 and POWER hardware, more than one AIX node,
+and load.
 
 ## Limits that need changes outside AMCO
 

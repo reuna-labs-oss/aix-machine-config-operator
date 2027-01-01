@@ -75,16 +75,14 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
 
 ## Gaps on the AIX side (ours to close)
 
-- **Resource metrics.** The AIX kubelet reports the memory and file systems of the
-  node, but its CPU use as 0. containerd-aix does report the CPU time and memory of
-  containers, but not yet tested with the kubelet. Until that is done, expect that:
-  - `oc adm top` and metrics-server are wrong or empty for AIX nodes and pods;
-  - HorizontalPodAutoscalers on AIX workloads have no data.
-
-  The CPU use of the node needs libperfstat.
+- **Resource metrics.** The AIX kubelet reports the CPU and memory use of the node
+  and of pods in both classes, also in the `/metrics/resource` format that
+  metrics-server reads. Tested on AIX 7.2 with a kubelet and a stand-in for the API
+  server. `oc adm top` and HorizontalPodAutoscalers have not been tried. An
+  `aix-wpar` pod's memory includes the AIX services that its WPAR runs.
 - **`oc exec` and `oc port-forward`** go through the kubelet's port 10250 to
-  containerd-aix. Its side works on AIX 7.2, tested with a CRI client and not yet
-  through a kubelet; exec probes and lifecycle hooks use the same calls.
+  containerd-aix. Exec, `oc logs -f`, exec probes and `postStart` hooks work in
+  both classes, tested on AIX 7.2 by calling the kubelet as the API server does.
   Port-forwarding works for `aix-host` pods only. There is no terminal support:
   `tty: true` is refused, and so are `oc rsh` and `oc exec -t`.
 - **No network in `aix-wpar`.** A container there is not on the node's network,

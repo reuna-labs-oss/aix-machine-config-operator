@@ -1,0 +1,43 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+env:
+  CGO_ENABLED: "0"
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # go vet (Linux, and AIX for what runs there), unit tests, gofmt, the
+      # manifests, and the agent's dependencies.
+      - run: make verify
+      - name: Shell syntax
+        run: for f in hack/*.sh hack/e2e/*.sh; do bash -n "$f"; done; for f in hack/aix/*.sh; do dash -n "$f"; done
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make all
+      - name: The agent is a 64-bit AIX executable
+        run: |
+          magic=$(head -c 2 _output/aix/ppc64/amco-agent | od -An -tx1 | tr -d ' ')
+          [ "$magic" = 01f7 ] || { echo "unexpected magic $magic"; exit 1; }
+  admission-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: hack/policy-check/go.mod
+          cache-dependency-path: hack/policy-check/go.sum
+      - run: make policy-test

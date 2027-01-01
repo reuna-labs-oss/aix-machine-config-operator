@@ -153,6 +153,16 @@ func TestAIXPodsPolicy(t *testing.T) {
 		{name: "aix init container cap add denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
 			p.Spec.InitContainers = []corev1.Container{{Name: "i", Image: "x", SecurityContext: &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}}}}}
 		}), deny: "capabilities"},
+		{name: "aix-wpar uid 0 dropping capabilities denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { sc(p).RunAsUser = ptr.To[int64](0) }), deny: "dropped for uid 0"},
+		{name: "aix-wpar pod-level uid 0 dropping capabilities denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
+			p.Spec.SecurityContext.RunAsUser = ptr.To[int64](0)
+			sc(p).RunAsUser = nil
+		}), deny: "dropped for uid 0"},
+		{name: "aix-wpar uid 0 without dropping allowed", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
+			sc(p).RunAsUser = ptr.To[int64](0)
+			sc(p).Capabilities = nil
+		})},
+		{name: "aix-wpar dropping capabilities without a uid allowed", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { sc(p).RunAsUser = nil })},
 		{name: "aix procMount Unmasked denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) { pm := corev1.UnmaskedProcMount; sc(p).ProcMount = &pm }), deny: "procMount"},
 		{name: "aix container AppArmor Localhost denied", pod: mod(base("aix-wpar"), func(p *corev1.Pod) {
 			sc(p).AppArmorProfile = &corev1.AppArmorProfile{Type: "Localhost", LocalhostProfile: ptr.To("p")}

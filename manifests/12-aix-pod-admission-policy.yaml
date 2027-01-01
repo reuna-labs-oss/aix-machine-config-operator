@@ -9,17 +9,24 @@
 #
 #   Both classes: hostNetwork other than true, spec.os, hostPID, hostIPC,
 #     shareProcessNamespace, hostUsers: false, sysctls, privileged, added
-#     capabilities, procMount: Unmasked, Localhost seccomp and AppArmor profiles,
+#     capabilities, dropped ones for uid 0, procMount: Unmasked, Localhost seccomp and AppArmor profiles,
 #     SELinux user/role/type, windowsOptions, tty, volumeDevices, mount
 #     propagation, emptyDir with a medium or a sizeLimit, ephemeral-storage
 #     limits, pod-level limits, resizing a running pod.
 #   aix-host also: CPU and memory limits, uid 0, gid 0 in any role, volumes
 #     mounted over the directories it shares with the host.
 #
-# Accepted without effect, because OpenShift and common charts set them on every
-# pod: seccomp RuntimeDefault/Unconfined, AppArmor RuntimeDefault/Unconfined, an
-# SELinux MCS level alone and dropped capabilities. In aix-host, CPU and memory
-# requests only steer the scheduler.
+# Accepted, because OpenShift and common charts set them on every pod:
+#   - seccomp and AppArmor RuntimeDefault/Unconfined and an SELinux MCS level
+#     alone. AIX has no such filters, so they give no protection.
+#   - dropped capabilities for a user other than root, which has none to drop.
+#     Dropping them for uid 0 would leave it all of root's privileges. If the pod
+#     names no uid, the image decides, and only the runtime can refuse it.
+#   - in aix-host, CPU and memory requests, which only steer the scheduler.
+#
+# containerd-aix is being changed to refuse the same settings (and pids limits in
+# aix-host) itself. That part is not finished or tested yet; do not rely on it
+# for pods that bypass this policy.
 #
 # Not refused, and different from Linux: aix-host has no namespaces at all. Its
 # containers see the processes and the SysV IPC of the node and of other
@@ -149,7 +156,18 @@ spec:
          !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0) &&
        variables.ephemeral.all(c, !has(c.securityContext) || !has(c.securityContext.capabilities) ||
          !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0))
-    message: adding capabilities is not supported on AIX (dropping them is accepted)
+    message: adding capabilities is not supported on AIX
+  - expression: >-
+      !variables.aixClass ||
+      (variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.capabilities) ||
+         !has(c.securityContext.capabilities.drop) || size(c.securityContext.capabilities.drop) == 0 ||
+         (has(c.securityContext.runAsUser) ? c.securityContext.runAsUser : variables.podUID) != 0) &&
+       variables.ephemeral.all(c, !has(c.securityContext) || !has(c.securityContext.capabilities) ||
+         !has(c.securityContext.capabilities.drop) || size(c.securityContext.capabilities.drop) == 0 ||
+         (has(c.securityContext.runAsUser) ? c.securityContext.runAsUser : variables.podUID) != 0))
+    message: >-
+      capabilities cannot be dropped for uid 0 on AIX, it would keep all privileges of root;
+      run as a non-zero uid (securityContext.runAsUser) or do not drop any
   - expression: >-
       !variables.aixClass ||
       (variables.containers.all(c, !has(c.securityContext) ||

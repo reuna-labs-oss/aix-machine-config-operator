@@ -95,6 +95,12 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
   are enforced in neither class and refused in both.
 - **No isolation between `aix-host` pods.** They see each other's and the node's
   processes and SysV IPC, whatever `hostPID` and `hostIPC` say.
+- **No seccomp, AppArmor or capability filters.** `RuntimeDefault` profiles are
+  accepted, because most pods have them, but give no protection on AIX. Dropping
+  capabilities is accepted for non-root users and refused for uid 0. The
+  admission policy refuses what AIX cannot do (see the head of
+  `manifests/12-aix-pod-admission-policy.yaml`); containerd-aix is being changed
+  to refuse it too, which is not finished or tested yet.
 - **No graceful node shutdown.** The AIX kubelet does not notice that the node is
   going down, so a `KubeletConfig` that sets it is refused for AIX pools. Drain
   the node before a shutdown.

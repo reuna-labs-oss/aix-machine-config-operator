@@ -70,7 +70,7 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
 | Alert `NodeWithoutOVNKubeNodePodRunning` (warning) fires for AIX nodes. Its rule excludes only `label_kubernetes_io_os="windows"` | One warning per AIX node | Silence it: matchers `alertname=NodeWithoutOVNKubeNodePodRunning`, `node=~"<your AIX node names>"`. Do not edit the platform rule |
 | Pods with an EgressIP reach AIX endpoints SNATed to the EgressIP: the `node-ips` no-reroute set is built from `k8s.ovn.org/host-cidrs`, which AIX nodes lack and cannot set | Source address seen by AIX is the EgressIP | Allow the EgressIPs in any AIX-side firewall |
 | `externalTrafficPolicy: Local` Services backed only by AIX pods | No local endpoints on Linux nodes | Use `Cluster` |
-| NetworkPolicy and EgressFirewall do not apply to AIX pods (host network, no OVN on the node) | AIX pods are isolated by the AIX host, not by OVN | Use AIX-side filtering; plan for it in the security review |
+| NetworkPolicy and EgressFirewall do not apply to AIX pods (no OVN on the node) | `aix-host` pods are on the node's network; only the AIX host can filter it | Use AIX-side filtering; plan for it in the security review |
 | Two payload DaemonSets tolerate everything and have no OS selector: OpenStack Manila `csi-nodeplugin-nfsplugin`, and IBM Cloud VPC `ibm-vpc-block-csi-node` (only when the node has `topology.kubernetes.io/region`/`zone`) | They could be scheduled onto an AIX node | The AIX kubelet refuses any pod that is not an AIX pod (`NotAIXPod`). On IBM Cloud VPC, do not set region/zone labels on AIX nodes |
 
 ## Gaps on the AIX side (ours to close)
@@ -89,6 +89,11 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
   10250 to containerd-aix, whose support for them is being written. Until it is
   in the containerd-aix you install, they fail. Exec probes and lifecycle hooks
   need the same. There is no terminal support: `tty: true` is refused.
+- **No network in `aix-wpar`.** A container there is not on the node's network,
+  although its pod must set `hostNetwork: true`. Tested on AIX 7.2: a listener in
+  a WPAR without an address cannot be reached from the node, and a running WPAR
+  cannot be given the node's own address. So Services, Routes, probes over the
+  network and the service proxy work with `aix-host` pods only.
 - **Limits only in `aix-wpar`.** CPU and memory limits are enforced by the
   Workload Manager class of a container's WPAR. `aix-host` cannot enforce them,
   so they are refused there. Ephemeral-storage limits and `emptyDir` size limits
@@ -112,8 +117,8 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
 
 - **AIX pods on the pod network.** It would need CNO to accept a "not Linux"
   `no-hostsubnet-nodes` selector without hybrid overlay, and an AIX VXLAN or
-  Geneve endpoint. Until then AIX pods use the host network, and AIX → cluster
-  Service traffic goes through AMCO's service gateway
+  Geneve endpoint. Until then `aix-host` pods use the node's network, `aix-wpar`
+  pods have none, and AIX → cluster Service traffic goes through AMCO's service gateway
   ([service-gateway.md](service-gateway.md)).
 - **An alert rule keyed on "not Linux"** instead of "Windows". Silencing it
   covers this.

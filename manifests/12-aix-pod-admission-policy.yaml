@@ -31,7 +31,8 @@
 # Not refused, and different from Linux: aix-host has no namespaces at all. Its
 # containers see the processes and the SysV IPC of the node and of other
 # aix-host pods, whether or not hostPID and hostIPC are set. Use aix-wpar where
-# that matters.
+# that matters. And hostNetwork: true, which both classes need, does not put an
+# aix-wpar container on the node's network: it cannot be reached from the node.
 #
 # It also closes the one new privilege AMCO introduces: the aix-restricted SCC
 # allows the host network, so a pod admitted under it must be an AIX pod.

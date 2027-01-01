@@ -180,16 +180,17 @@ spec:
     metadata: {labels: {app: my-app}}
     spec:
       serviceAccountName: my-app
-      runtimeClassName: aix-wpar      # or aix-host
+      runtimeClassName: aix-host
       hostNetwork: true               # required: no AIX pod network yet
+      securityContext:
+        runAsGroup: 1000680000        # not 0; see below
       containers:
       - name: app
         # An image for aix/ppc64. It listens on port 9080 of the node itself.
         image: image-registry.openshift-image-registry.svc:5000/my-project/my-app:aix
         ports: [{containerPort: 9080}]
         resources:
-          requests: {cpu: 500m, memory: 512Mi}
-          limits: {cpu: "1", memory: 1Gi}   # aix-wpar only; refused with aix-host
+          requests: {cpu: 500m, memory: 512Mi}   # no limits; see below
 ```
 
 The pod uses the node's network, so two pods on one node cannot use the same
@@ -201,9 +202,13 @@ normal `Service` and `Route` in front of it work unchanged: OVN load-balances
 from Linux nodes to the AIX node's IP. To call cluster Services from the AIX
 side, see [service-gateway.md](service-gateway.md).
 
+This is for `aix-host` only. A container in the `aix-wpar` class has no network
+that can be reached, not even from its own node, so use that class only for work
+that needs none. It does allow CPU and memory limits.
+
 With `aix-host`, leave out the limits: the runtime cannot enforce them there, and
 the `aix-pods` policy refuses them. A `LimitRange` in the namespace adds limits
-by itself, so such a namespace cannot run `aix-host` pods. Also set
+by itself, so such a namespace cannot run `aix-host` pods. Always set
 `securityContext.runAsGroup` to a non-zero gid. The
 first gid of the namespace's `openshift.io/sa.scc.supplemental-groups`
 annotation is a good choice. Under `aix-host`, gid 0 would be AIX's `system`

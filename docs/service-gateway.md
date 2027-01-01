@@ -1,6 +1,7 @@
 # AIX service gateway
 
-AIX pods run with `hostNetwork` only, and AIX has no kube-proxy, iptables or
+AIX pods in the `aix-host` class run on the node's network (those in `aix-wpar`
+have none, so this page does not apply to them), and AIX has no kube-proxy, iptables or
 OVN. Without help, an AIX node cannot reach any ClusterIP Service, including
 cluster DNS (`openshift-dns/dns-default`, usually `172.30.0.10`). OpenShift
 itself stays unmodified, so AMCO provides the path: the

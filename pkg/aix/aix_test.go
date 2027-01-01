@@ -162,20 +162,27 @@ func TestSRCMissingSubsystem(t *testing.T) {
 	r := newFakeRunner().on("/usr/bin/lssrc -s nope", "0513-085 The nope Subsystem is not on file.\n", errExit)
 	err := testSRC(r).Restart(context.Background(), "nope")
 	assert.ErrorIs(t, err, ErrSubsystemNotFound)
+	assert.ErrorIs(t, testSRC(r).Check(context.Background(), "nope"), ErrSubsystemNotFound)
 }
 
-func TestSRCReloadFallsBackToSIGHUP(t *testing.T) {
-	r := newFakeRunner().
-		on("/usr/bin/lssrc -s sshd", lssrcHeader+" sshd tcpip 4194678 active\n", nil).
-		on("/usr/bin/refresh -s sshd", "0513-005 The Subsystem, sshd, only supports signal communication.\n", errExit).
-		on("/usr/bin/kill -HUP 4194678", "", nil)
-	require.NoError(t, testSRC(r).Reload(context.Background(), "sshd"))
-	assert.Contains(t, r.calls, "/usr/bin/kill -HUP 4194678")
-}
-
-func TestSRCReloadInoperative(t *testing.T) {
-	r := newFakeRunner().on("/usr/bin/lssrc -s sshd", lssrcHeader+" sshd tcpip inoperative\n", nil)
-	assert.Error(t, testSRC(r).Reload(context.Background(), "sshd"))
+func TestSRCStartNoticesACrash(t *testing.T) {
+	active := lssrcHeader + " kubelet kubernetes 42 active\n"
+	for what, after := range map[string]string{
+		"gone":      lssrcHeader + " kubelet kubernetes inoperative\n",
+		"respawned": lssrcHeader + " kubelet kubernetes 43 active\n",
+	} {
+		t.Run(what, func(t *testing.T) {
+			r := newFakeRunner().
+				on("/usr/bin/lssrc -s kubelet", lssrcHeader+" kubelet kubernetes inoperative\n", nil).
+				on("/usr/bin/lssrc -s kubelet", active, nil).
+				on("/usr/bin/lssrc -s kubelet", active, nil).
+				on("/usr/bin/lssrc -s kubelet", after, nil).
+				on("/usr/bin/startsrc -s kubelet", "0513-059 The kubelet Subsystem has been started. Subsystem PID is 42.\n", nil)
+			s := testSRC(r)
+			s.SettleTime = 5 * time.Millisecond
+			assert.ErrorContains(t, s.Start(context.Background(), "kubelet"), "exited right after")
+		})
+	}
 }
 
 func TestValidateSubsystemName(t *testing.T) {

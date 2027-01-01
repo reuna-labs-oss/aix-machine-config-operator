@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -25,13 +24,11 @@ import (
 
 // Restarter restarts node services; on AIX it is the SRC.
 type Restarter interface {
+	// Check reports whether subsystem can be restarted at all, that is,
+	// whether it is registered on the host.
+	Check(ctx context.Context, subsystem string) error
 	Restart(ctx context.Context, subsystem string) error
 }
-
-// ErrServiceNotDefined is returned (wrapped) by a Restarter when the service
-// is not registered on the host. The agent tolerates it, so a node can be
-// tested before the kubelet port is installed.
-var ErrServiceNotDefined = errors.New("service is not defined on this host")
 
 // Agent reconciles one node.
 type Agent struct {
@@ -240,7 +237,9 @@ func verifyRendered(cm *corev1.ConfigMap, name string) (*rendered.Config, error)
 
 // ApplyConfig moves the host to cfg and restarts the affected services. It
 // is shared by the cluster loop and the standalone `amco-agent apply`
-// command. A nil restarter skips restarts.
+// command. A nil restarter skips restarts. Otherwise every service that the
+// change restarts must be registered on the host; if one is not, nothing is
+// written, since the service would go on with its old configuration.
 //
 // The change is computed from the last fully applied config, unless full is
 // set or a previous apply did not finish, in which case every file is
@@ -281,6 +280,14 @@ func ApplyConfig(ctx context.Context, host Host, restarter Restarter, name strin
 	sort.Strings(plan.Remove)
 	plan.Drain, plan.Restart = rendered.PolicyFor(groups)
 
+	if restarter != nil {
+		for _, s := range plan.Restart {
+			if err := restarter.Check(ctx, s); err != nil {
+				return fmt.Errorf("nothing was changed: %s has to be restarted to use %s: %w", s, name, err)
+			}
+		}
+	}
+
 	klog.Infof("applying %s: %s", name, plan)
 	pending := &Applied{Pending: cfg}
 	if state != nil {
@@ -308,10 +315,6 @@ func restart(ctx context.Context, restarter Restarter, subsystems []string) erro
 	for _, s := range subsystems {
 		klog.Infof("restarting %s", s)
 		if err := restarter.Restart(ctx, s); err != nil {
-			if errors.Is(err, ErrServiceNotDefined) {
-				klog.Warningf("%s is not defined on this host; skipping its restart", s)
-				continue
-			}
 			return fmt.Errorf("restarting %s: %w", s, err)
 		}
 	}

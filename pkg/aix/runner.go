@@ -22,8 +22,6 @@ const (
 	CmdStartsrc = "/usr/bin/startsrc"
 	CmdStopsrc  = "/usr/bin/stopsrc"
 	CmdLssrc    = "/usr/bin/lssrc"
-	CmdRefresh  = "/usr/bin/refresh"
-	CmdKill     = "/usr/bin/kill"
 	CmdOslevel  = "/usr/bin/oslevel"
 )
 

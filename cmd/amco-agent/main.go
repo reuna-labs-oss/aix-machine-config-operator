@@ -11,7 +11,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -94,17 +93,7 @@ func (c *commonFlags) restarter() (agent.Restarter, error) {
 	if runtime.GOOS != "aix" {
 		return nil, fmt.Errorf("restarting services needs the AIX SRC; use --no-restart on %s", runtime.GOOS)
 	}
-	return srcRestarter{aix.NewSRC(aix.ExecRunner{})}, nil
-}
-
-type srcRestarter struct{ src *aix.SRC }
-
-func (s srcRestarter) Restart(ctx context.Context, name string) error {
-	err := s.src.Restart(ctx, name)
-	if errors.Is(err, aix.ErrSubsystemNotFound) {
-		return fmt.Errorf("%w: %v", agent.ErrServiceNotDefined, err)
-	}
-	return err
+	return aix.NewSRC(aix.ExecRunner{}), nil
 }
 
 func run(args []string) error {

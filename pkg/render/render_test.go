@@ -227,6 +227,9 @@ func TestRenderRuntimeHandlersAndTaint(t *testing.T) {
 	assert.Contains(t, rt.Contents, `default_runtime_name = "aix-wpar"`)
 	assert.Contains(t, rt.Contents, `runtimes.aix-host.options]`)
 	assert.Contains(t, rt.Contents, `ConfigPath = "/etc/containerd/aix/aix-host.toml"`)
+	assert.Contains(t, rt.Contents, `ConfigPath = "/etc/containerd/aix/aix-wpar.toml"`)
+	assert.Contains(t, fs[WPARModeConfigPath].Contents, "mode = \"wpar\"\n")
+	assert.Contains(t, fs[WPARModeConfigPath].Contents, "network = \"none\"\n")
 	assert.Contains(t, fs[HostModeConfigPath].Contents, `mode = "host"`)
 	assert.Contains(t, fs[HostModeConfigPath].Contents, `privileged = false`)
 	// Sorts before the ContainerRuntimeConfig drop-in, which may override it.

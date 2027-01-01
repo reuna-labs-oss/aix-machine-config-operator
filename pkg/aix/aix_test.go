@@ -162,20 +162,27 @@ func TestSRCMissingSubsystem(t *testing.T) {
 	r := newFakeRunner().on("/usr/bin/lssrc -s nope", "0513-085 The nope Subsystem is not on file.\n", errExit)
 	err := testSRC(r).Restart(context.Background(), "nope")
 	assert.ErrorIs(t, err, ErrSubsystemNotFound)
+	assert.ErrorIs(t, testSRC(r).Check(context.Background(), "nope"), ErrSubsystemNotFound)
 }
 
-func TestSRCReloadFallsBackToSIGHUP(t *testing.T) {
-	r := newFakeRunner().
-		on("/usr/bin/lssrc -s sshd", lssrcHeader+" sshd tcpip 4194678 active\n", nil).
-		on("/usr/bin/refresh -s sshd", "0513-005 The Subsystem, sshd, only supports signal communication.\n", errExit).
-		on("/usr/bin/kill -HUP 4194678", "", nil)
-	require.NoError(t, testSRC(r).Reload(context.Background(), "sshd"))
-	assert.Contains(t, r.calls, "/usr/bin/kill -HUP 4194678")
-}
-
-func TestSRCReloadInoperative(t *testing.T) {
-	r := newFakeRunner().on("/usr/bin/lssrc -s sshd", lssrcHeader+" sshd tcpip inoperative\n", nil)
-	assert.Error(t, testSRC(r).Reload(context.Background(), "sshd"))
+func TestSRCStartNoticesACrash(t *testing.T) {
+	active := lssrcHeader + " kubelet kubernetes 42 active\n"
+	for what, after := range map[string]string{
+		"gone":      lssrcHeader + " kubelet kubernetes inoperative\n",
+		"respawned": lssrcHeader + " kubelet kubernetes 43 active\n",
+	} {
+		t.Run(what, func(t *testing.T) {
+			r := newFakeRunner().
+				on("/usr/bin/lssrc -s kubelet", lssrcHeader+" kubelet kubernetes inoperative\n", nil).
+				on("/usr/bin/lssrc -s kubelet", active, nil).
+				on("/usr/bin/lssrc -s kubelet", active, nil).
+				on("/usr/bin/lssrc -s kubelet", after, nil).
+				on("/usr/bin/startsrc -s kubelet", "0513-059 The kubelet Subsystem has been started. Subsystem PID is 42.\n", nil)
+			s := testSRC(r)
+			s.SettleTime = 5 * time.Millisecond
+			assert.ErrorContains(t, s.Start(context.Background(), "kubelet"), "exited right after")
+		})
+	}
 }
 
 func TestValidateSubsystemName(t *testing.T) {
@@ -197,6 +204,14 @@ func TestParseOSLevel(t *testing.T) {
 	require.NoError(t, err)
 	assert.Error(t, old.CheckSupported())
 
+	// As printed by AIX 7.2 with a damaged RPM database.
+	lvl, err = ParseOSLevel([]byte("error: db4 error(22) from dbenv->open: Invalid argument\n" +
+		"error: cannot open Packages database in /opt/freeware/packages\n7200-04-02-2027\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "7200-04-02-2027", lvl.Raw)
+
 	_, err = ParseOSLevel([]byte("7.3.0.0"))
+	assert.Error(t, err)
+	_, err = ParseOSLevel([]byte("error: see 7200-04-02-2027 for details\n"))
 	assert.Error(t, err)
 }

@@ -4,7 +4,9 @@
 # The handlers are rendered by AMCO into every AIX node's containerd
 # configuration (pkg/render/runtime.go).
 #
-# AIX pods use the host network (there is no AIX CNI yet). They need the
+# There is no AIX CNI yet, so AIX pods must set hostNetwork: true. Only aix-host
+# containers really are on the node's network; an aix-wpar container cannot be
+# reached over the network at all at present. AIX pods need the
 # aix-restricted SCC (manifests/11-scc.yaml), and the aix-pods admission
 # policy (manifests/12-aix-pod-admission-policy.yaml) refuses settings AIX
 # cannot enforce.

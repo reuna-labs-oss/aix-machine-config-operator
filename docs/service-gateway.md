@@ -1,6 +1,7 @@
 # AIX service gateway
 
-AIX pods run with `hostNetwork` only, and AIX has no kube-proxy, iptables or
+AIX pods in the `aix-host` class run on the node's network (those in `aix-wpar`
+have none, so this page does not apply to them), and AIX has no kube-proxy, iptables or
 OVN. Without help, an AIX node cannot reach any ClusterIP Service, including
 cluster DNS (`openshift-dns/dns-default`, usually `172.30.0.10`). OpenShift
 itself stays unmodified, so AMCO provides the path: the
@@ -23,7 +24,7 @@ itself stays unmodified, so AMCO provides the path: the
 ### Gateway (Linux)
 
 `cmd/aix-service-gateway` runs from the operator image
-(`manifests/07-…` to `09-…`). It is exposed by the `NodePort` Service
+(`manifests/13-…` to `15-…`). It is exposed by the `NodePort` Service
 `aix-service-gateway`, because AIX nodes can reach Linux nodes' InternalIPs on
 the machine network but nothing inside the cluster network.
 
@@ -188,25 +189,24 @@ so the node-update ValidatingAdmissionPolicy
 * **Gateway restarts.** A gateway pod restart cuts the connections it carries.
   Clients reconnect through the other replica.
 
-## (verify on AIX)
+## What was run on AIX
 
-These have not run on AIX hardware yet:
+On AIX 7.2 TL4 in an emulator, in a Kubernetes cluster made with kind:
 
-* **ifconfig path.** `/usr/sbin/ifconfig` (`pkg/aix/ifconfig.go`
-  `CmdIfconfig`).
-* **Alias and delete syntax.**
-  * Adding: `ifconfig lo0 alias <ip> netmask 255.255.255.255`.
-  * Removing: `ifconfig lo0 delete <ip>`.
-  * `ifconfig lo0` output format: the `inet <addr> netmask …` lines.
-* **Port binding.** Binding to a ClusterIP alias on `lo0`, including UDP 53,
-  and replies leaving from that address.
+* `install-service-proxy.sh`, and the start of the proxy at boot.
+* The aliases on `lo0`: added for each ClusterIP Service, removed when the Service
+  is deleted, added again after a reboot.
+* TCP to Services through the gateway, from the node and from `aix-host` pods,
+  by ClusterIP and by name.
+* Cluster DNS over UDP, from pods with `dnsPolicy: ClusterFirstWithHostNet`, with
+  the resolvers of AIX and of Go.
+
+Not checked yet:
+
 * **Routing.** Local connections to an aliased ClusterIP stay on `lo0` even
   when a route for the Service network points elsewhere.
 * **ARP.** AIX does not answer ARP on `en*` for addresses that exist only on
   `lo0`. Nothing on the machine network should ARP for Service IPs, but check
   it anyway.
-* **SRC subsystem.** `mkssys` and `mkitab` for `aix-service-proxy` as written
-  in `hack/aix/install-service-proxy.sh`, and the order at boot after
-  `rctcpip`.
 * **Resolver.** The AIX resolver (and Go's) accepts the truncated (TC) UDP
   answer and retries over TCP to the same address.

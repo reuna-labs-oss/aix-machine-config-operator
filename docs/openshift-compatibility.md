@@ -9,11 +9,12 @@ nodes outside its pools) is what makes this possible.
 
 The findings below come from reading the OpenShift source on `release-4.20`
 and `release-5.0`. Code paths are named so they can be rechecked against later
-releases.
+releases. **They have not been observed on a running cluster: no AIX node has
+joined one yet.**
 
 ## What AMCO adds to the cluster
 
-All of it is additive and removable with `oc delete -f manifests/`.
+All of it is additive (`make deploy`) and removable with `oc delete -f manifests/`.
 
 | Object | Why |
 |---|---|
@@ -52,9 +53,9 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
   out through the Linux node's gateway, so Linux pods, Routes and Ingress reach
   AIX workloads.
 - **Monitoring** scrapes the AIX kubelet like any other (`/metrics`,
-  `/metrics/cadvisor`, `/metrics/probes`). This needs a kubelet-serving
-  certificate, which AMCO approves. The CRI-O scrape is already limited to
-  Linux nodes.
+  `/metrics/cadvisor`, `/metrics/probes`), on port 10250 with a kubelet-serving
+  certificate, which AMCO approves. The
+  CRI-O scrape is already limited to Linux nodes.
 - **Cluster configuration** reaches AIX nodes through AMCO and is reapplied
   when it changes: CA rotation, mirrors, KubeletConfig, ContainerRuntimeConfig,
   the TLS profile and the pull secret.
@@ -68,34 +69,77 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
 | Alert `NodeWithoutOVNKubeNodePodRunning` (warning) fires for AIX nodes. Its rule excludes only `label_kubernetes_io_os="windows"` | One warning per AIX node | Silence it: matchers `alertname=NodeWithoutOVNKubeNodePodRunning`, `node=~"<your AIX node names>"`. Do not edit the platform rule |
 | Pods with an EgressIP reach AIX endpoints SNATed to the EgressIP: the `node-ips` no-reroute set is built from `k8s.ovn.org/host-cidrs`, which AIX nodes lack and cannot set | Source address seen by AIX is the EgressIP | Allow the EgressIPs in any AIX-side firewall |
 | `externalTrafficPolicy: Local` Services backed only by AIX pods | No local endpoints on Linux nodes | Use `Cluster` |
-| NetworkPolicy and EgressFirewall do not apply to AIX pods (host network, no OVN on the node) | AIX pods are isolated by the AIX host, not by OVN | Use AIX-side filtering; plan for it in the security review |
+| NetworkPolicy and EgressFirewall do not apply to AIX pods (no OVN on the node) | `aix-host` pods are on the node's network; only the AIX host can filter it | Use AIX-side filtering; plan for it in the security review |
 | Two payload DaemonSets tolerate everything and have no OS selector: OpenStack Manila `csi-nodeplugin-nfsplugin`, and IBM Cloud VPC `ibm-vpc-block-csi-node` (only when the node has `topology.kubernetes.io/region`/`zone`) | They could be scheduled onto an AIX node | The AIX kubelet refuses any pod that is not an AIX pod (`NotAIXPod`). On IBM Cloud VPC, do not set region/zone labels on AIX nodes |
 
 ## Gaps on the AIX side (ours to close)
 
-- **Resource metrics.** The AIX kubelet answers `/stats/summary` and
-  `/metrics/resource`, but reports only filesystem stats for the node and no
-  pod or container stats: node CPU and memory are not collected yet, and
-  containerd-aix returns no container stats. As a result:
-  - `oc adm top` and metrics-server show nothing for AIX nodes and pods;
-  - HorizontalPodAutoscalers on AIX workloads have no data;
-  - the kubelet cannot evict pods on memory pressure.
+- **Resource metrics.** The AIX kubelet reports the CPU and memory use of the node
+  and of pods in both classes, also in the `/metrics/resource` format that
+  metrics-server reads. `oc adm top` and HorizontalPodAutoscalers have not been tried. An
+  `aix-wpar` pod's memory includes the AIX services that its WPAR runs.
+- **`oc exec` and `oc port-forward`** go through the kubelet's port 10250 to
+  containerd-aix. Exec, `oc logs -f`, exec probes and `postStart` hooks work in
+  both classes, tested on AIX 7.2 by calling the kubelet as the API server does.
+  Port-forwarding works for `aix-host` pods only. There is no terminal support:
+  `tty: true` is refused, and so are `oc rsh` and `oc exec -t`.
+- **No network in `aix-wpar`.** A container there is not on the node's network,
+  although its pod must set `hostNetwork: true`. Tested on AIX 7.2: a listener in
+  a WPAR without an address cannot be reached from the node, and a running WPAR
+  cannot be given the node's own address. So Services, Routes, probes over the
+  network and the service proxy work with `aix-host` pods only.
+- **Limits only in `aix-wpar`.** CPU and memory limits are enforced by the
+  Workload Manager class of a container's WPAR. `aix-host` cannot enforce them,
+  so they are refused there. Ephemeral-storage limits and `emptyDir` size limits
+  are enforced in neither class and refused in both.
+- **No isolation between `aix-host` pods.** They see each other's and the node's
+  processes and SysV IPC, whatever `hostPID` and `hostIPC` say.
+- **No seccomp, AppArmor or capability filters.** `RuntimeDefault` profiles are
+  accepted, because most pods have them, but give no protection on AIX. Dropping
+  capabilities is accepted for non-root users and refused for uid 0. The
+  admission policy refuses what AIX cannot do (see the head of
+  `manifests/12-aix-pod-admission-policy.yaml`), and containerd-aix refuses most
+  of it again.
+- **No graceful node shutdown.** The AIX kubelet does not notice that the node is
+  going down, so a `KubeletConfig` that sets it is refused for AIX pools. Drain
+  the node before a shutdown.
+- **Logs are not rotated.** The logs of containerd, the kubelet, the agent and the
+  service proxy in `/var/log` grow until the service is started again. SRC empties
+  them then, except for the kubelet's: its former log stays as `kubelet.log.old`.
+- **No run on OpenShift yet.** See below.
 
-  Fixing this needs node statistics from libperfstat and a containerd-aix
-  stats handler.
-- **No end-to-end run yet.** Every component is unit tested and builds for
-  AIX, but the whole join has not run against a live cluster on AIX
-  hardware.
+## What has been run
 
+On 2027-01-01, on AIX 7.2 TL4 in an emulator, in a one-node Kubernetes 1.36.4
+cluster (kind) with OpenShift's custom resource definitions:
 
+- Joining as in [joining-aix-nodes.md](joining-aix-nodes.md), with both certificate
+  requests approved by AMCO.
+- An `aix-host` Deployment with a ConfigMap, a service account token, an `emptyDir`
+  and a readiness probe, pulled from an insecure registry and through an
+  `ImageTagMirrorSet`; a Service in front of it, called from Linux pods.
+- `oc logs` (also `-f` and `--previous`), `oc exec`, `oc cp`, `oc port-forward`;
+  `/metrics/resource` and `/stats/summary` through the API server.
+- An `aix-wpar` pod with limits. It took one and a half minutes to start.
+- Calls from AIX to Services, and cluster DNS ([service-gateway.md](service-gateway.md)).
+- A change of a `KubeletConfig`: drain, restart of the kubelet, uncordon.
+- Restarts of containerd under running pods, a reboot of the node, and two power
+  cuts. The node and its pods came back without help.
+- Volumes of TopoLVM: see `docs/aix.md` in the topolvm-aix repository.
+- The refusals of the admission policy, and of the kubelet for a Linux pod that
+  tolerates everything.
 
-None of these blocks running AIX workloads. They limit how first-class AIX
-pods can be.
+OpenShift itself was not there: its operators, SCC admission, OVN-Kubernetes, the
+service CA, the DNS operator, the internal registry, Routes and monitoring are
+untested with AIX nodes. So are AIX 7.3 and POWER hardware, more than one AIX node,
+and load.
+
+## Limits that need changes outside AMCO
 
 - **AIX pods on the pod network.** It would need CNO to accept a "not Linux"
   `no-hostsubnet-nodes` selector without hybrid overlay, and an AIX VXLAN or
-  Geneve endpoint. Until then AIX pods use the host network, and AIX → cluster
-  Service traffic goes through AMCO's service gateway
+  Geneve endpoint. Until then `aix-host` pods use the node's network, `aix-wpar`
+  pods have none, and AIX → cluster Service traffic goes through AMCO's service gateway
   ([service-gateway.md](service-gateway.md)).
 - **An alert rule keyed on "not Linux"** instead of "Windows". Silencing it
   covers this.

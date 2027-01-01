@@ -8,8 +8,8 @@ is: a separate operator that the stock MCO never interferes with, managing
 bring-your-own-host (BYOH) nodes.
 
 The AIX node stack it configures is
-[containerd-aix](https://github.com/reuna-labs/containerd-aix) and the AIX
-kubelet port (reuna-labs/kubernetes-aix). Other pieces of the stack (TopoLVM,
+[containerd-aix](https://github.com/reuna-labs-oss/containerd-aix) and the AIX
+kubelet port (reuna-labs-oss/kubernetes-aix). Other pieces of the stack (TopoLVM,
 Solo5 WPAR isolation, buildah, trivy) are independent of AMCO.
 
 AMCO also does what a node needs in order to join: it approves AIX kubelets'
@@ -23,11 +23,12 @@ modified. See:
   AMCO adds to the cluster, what works unchanged, what to expect, and the
   support boundary (OpenShift 4.20 and 5.0).
 
-> Status: pre-pilot. The operator, the agent, the CSR approver and the
-> admission policy are covered by unit tests. The policy is also evaluated
-> with the kube-apiserver's own CEL engine (`hack/policy-check`), and the
-> agent cross-compiles for AIX. None of it has run end to end against a live
-> cluster on AIX hardware yet.
+> Status: pre-pilot. An AIX 7.2 node in an emulator has joined a Kubernetes
+> cluster with AMCO and run pods, but not an OpenShift cluster; see
+> [what has been run](docs/openshift-compatibility.md#what-has-been-run). The
+> operator, the agent, the CSR approver and the admission policy are covered by
+> unit tests, and the policy is evaluated with the kube-apiserver's own CEL engine
+> (`make policy-test`).
 
 ## How it works
 
@@ -41,7 +42,8 @@ modified. See:
  KubeletConfig, APIServer       ─┘           3. per node, within maxUnavailable:               kubelet through SRC
                                                 cordon + drain (if needed)                   - reports currentConfig,
  AIXConfigPool (amco.reuna-labs.io) ◀─status─   set desiredConfig annotation  ──annotate──▶    state, reason
-                                             4. uncordon when the agent reports Done ◀───────
+                                             4. uncordon when the agent reports Done
+                                                and the node is Ready          ◀───────
 ```
 
 * **Inputs** are the objects the MCO already renders RHCOS configuration from,
@@ -61,8 +63,8 @@ modified. See:
   * **containerd drop-in** (`/etc/containerd/conf.d/50-amco.toml`):
     containerd is restarted.
   * **Runtime handlers** (`/etc/containerd/conf.d/10-amco-runtimes.toml`,
-    `/etc/containerd/aix/aix-host.toml`): the `aix-wpar` and `aix-host`
-    handlers that the AIX RuntimeClasses name. containerd is restarted.
+    `/etc/containerd/aix/aix-wpar.toml`, `/etc/containerd/aix/aix-host.toml`):
+    the `aix-wpar` and `aix-host` handlers that the AIX RuntimeClasses name. containerd is restarted.
   * **Kubelet config** (`/etc/kubernetes/kubelet.conf`): the node is
     drained, then the kubelet is restarted.
 
@@ -75,7 +77,8 @@ modified. See:
   (`pkg/operator/csr.go`, which describes the trust argument).
 * **Status** uses the MachineConfigPool vocabulary:
   * Conditions: `Updated`, `Updating`, `Degraded`, `RenderDegraded` and
-    `NodeDegraded`.
+    `NodeDegraded`. Unlike a MachineConfigPool, a pool is not `Updated` while
+    one of its nodes is not `Ready`.
   * Machine counts.
   * A `warnings` list naming the inputs that cannot take effect on AIX, for
     example CRI-O-only fields.
@@ -94,8 +97,11 @@ modified. See:
   warning. The MCO would otherwise wait forever for a daemon that never runs.
   A small MCO patch makes MCO skip every non-Linux node, as it already does
   for Windows nodes. It is on the `non-linux-node-exclusion` branch of
-  [reuna-labs/machine-config-operator-aix](https://github.com/reuna-labs/machine-config-operator-aix)
-  and is not needed for AMCO to work.
+  [reuna-labs-oss/machine-config-operator-aix](https://github.com/reuna-labs-oss/machine-config-operator-aix)
+  and is not needed for AMCO to work. It is for clusters with AMCO only: the
+  same repository's `aix-port` branch runs the machine-config-daemon itself on
+  AIX nodes, and an MCO with this patch would never give that daemon any work.
+  Use one design or the other for a cluster.
 
 ### Node annotations
 
@@ -132,12 +138,18 @@ code.
 
 ## Install
 
-1. **Operator.** Build the image with `make image`, then set it in
-   `manifests/04-deployment.yaml` and apply the manifests:
+1. **Operator.** No image is published. Build one, push it, and install AMCO
+   with it:
 
    ```
-   oc apply -f manifests/
+   make image  IMAGE=registry.example.com/me/amco:v1
+   podman push       registry.example.com/me/amco:v1
+   make deploy IMAGE=registry.example.com/me/amco:v1
    ```
+
+   The files in `manifests/` carry no usable image, so do not apply them
+   directly. `make manifests IMAGE=...` writes finished ones to
+   `_output/manifests` without applying them.
 
 2. **Agent credentials.** Create the agent's kubeconfig (it holds the
    `amco-agent` service account token):
@@ -158,7 +170,9 @@ code.
 
 4. **Node prerequisites.**
    * containerd-aix runs as the SRC subsystem `containerd`, and the kubelet as
-     `kubelet`. Both names are in `pkg/rendered`.
+     `kubelet` (`hack/aix/install-containerd.sh` and `install-kubelet.sh`). If
+     a change needs a restart of one that SRC does not know, the agent changes
+     nothing and the node is `Degraded`.
    * `/etc/containerd/config.toml` imports `/etc/containerd/conf.d/*.toml`.
    * The kubelet is started with `--config /etc/kubernetes/kubelet.conf`
      (`hack/aix/install-kubelet.sh` does this).
@@ -230,15 +244,17 @@ oc get controllerconfig machine-config-controller -o yaml
 ```
 
 It also takes any IDMS, ITMS, Image, KubeletConfig and ContainerRuntimeConfig
-YAML, and prints warnings for anything AIX cannot honour. If a service is not
-registered with SRC (for example, the kubelet before its port lands), `apply`
-skips that restart with a warning.
+YAML, and prints warnings for anything AIX cannot honour. If a service that has
+to be restarted is not registered with SRC, `apply` fails before it writes
+anything; `--no-restart` leaves the restarts to you.
 
 To exercise the cluster path before the kubelet exists:
 
 1. Create a Node object by hand, labelled `kubernetes.io/os: aix`, with a
    `Ready` condition.
-2. Run the agent with `--node-name` set to that node's name.
+2. Run the agent with `--node-name` set to that node's name and `--no-restart`.
+   With that flag the agent reports `Done` although no service has picked up
+   the configuration, so never use it on a real node.
 
 ## Known gaps
 
@@ -260,7 +276,8 @@ these limits shows up as a pool warning:
 Other gaps:
 
 * `KubeletConfig.logLevel` and `autoSizingReserved` are ignored.
-* `KubeletConfig` fields that need cgroups are rejected.
+* `KubeletConfig` fields that need cgroups, and graceful node shutdown, are
+  rejected.
 * If a `KubeletConfig` or `ContainerRuntimeConfig` selects only AIX pools, the
   stock MCO marks it `Failure: could not find any MachineConfigPool`. AMCO
   still applies it.
@@ -279,8 +296,10 @@ Other gaps:
 * `_output/linux/<arch>/aix-service-gateway`
 * `_output/aix/ppc64/amco-agent`
 
-`make verify` runs vet, the tests and gofmt. It also checks that the agent
-pulls in no MCO or containers/image code.
+`make verify` runs vet, the tests, gofmt and a check of the manifests. It also
+checks that the agent pulls in no MCO or containers/image code. `make
+policy-test` tests the admission policy; it is a separate module whose
+dependencies are not vendored.
 
 `vendor/` holds exactly the packages the module imports, at the versions the
 pinned MCO requires. `go.sum` carries the upstream checksums. After moving the

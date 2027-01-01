@@ -1,6 +1,6 @@
 # aix-restricted: restricted-v2 plus the host network, which AIX pods need
-# because there is no AIX CNI yet (a WPAR without its own address shares the
-# node's network stack). Everything else follows restricted-v2: an
+# because there is no AIX CNI yet (aix-host containers then use the node's
+# network; aix-wpar containers have none, see 10-runtimeclasses.yaml). Everything else follows restricted-v2: an
 # unprivileged uid from the namespace's range, fsGroup from its range, all
 # capabilities dropped, no privilege escalation, no host paths.
 #

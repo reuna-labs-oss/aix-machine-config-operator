@@ -32,8 +32,8 @@ spec:
           type: RuntimeDefault
       containers:
       - name: gateway
-        # The operator image (make image); replace with the image you built.
-        image: quay.io/example/aix-machine-config-operator:latest
+        # The operator image, filled in by `make deploy IMAGE=...`.
+        image: AMCO_IMAGE_NOT_SET
         command: [/usr/bin/aix-service-gateway]
         args: [--v=2]
         ports:

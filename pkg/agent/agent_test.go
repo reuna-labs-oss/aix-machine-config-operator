@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,9 +21,12 @@ import (
 const ns = "aix-machine-config-operator"
 
 type fakeRestarter struct {
-	calls []string
-	fail  map[string]error
+	calls   []string
+	fail    map[string]error
+	missing map[string]error
 }
+
+func (f *fakeRestarter) Check(_ context.Context, s string) error { return f.missing[s] }
 
 func (f *fakeRestarter) Restart(_ context.Context, s string) error {
 	f.calls = append(f.calls, s)
@@ -40,7 +42,7 @@ type env struct {
 }
 
 func newEnv(t *testing.T) *env {
-	e := &env{t: t, root: t.TempDir(), kube: fake.NewSimpleClientset(), r: &fakeRestarter{fail: map[string]error{}}}
+	e := &env{t: t, root: t.TempDir(), kube: fake.NewSimpleClientset(), r: &fakeRestarter{fail: map[string]error{}, missing: map[string]error{}}}
 	_, err := e.kube.CoreV1().Nodes().Create(context.Background(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "aix1", Annotations: map[string]string{}}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	e.a = e.newAgent()
@@ -171,13 +173,31 @@ func TestFailedRestartIsRetried(t *testing.T) {
 	assert.Equal(t, []string{"kubelet", "kubelet"}, e.r.calls)
 }
 
-func TestUndefinedServiceIsSkipped(t *testing.T) {
+func TestUndefinedServiceDegradesAndWritesNothing(t *testing.T) {
 	e := newEnv(t)
-	e.r.fail["kubelet"] = fmt.Errorf("kubelet: %w", ErrServiceNotDefined)
+	e.r.missing["kubelet"] = errors.New("kubelet: SRC subsystem is not defined")
 	first := e.publish(kubeletConf)
+	e.setDesired(first)
+	assert.Error(t, e.reconcile())
+	n := e.node()
+	assert.Equal(t, nodestate.StateDegraded, nodestate.State(n))
+	assert.Contains(t, n.Annotations[nodestate.ReasonAnnotation], "kubelet: SRC subsystem is not defined")
+	assert.Empty(t, nodestate.Current(n))
+	assert.False(t, e.exists(kubeletConf.Path))
+	assert.Empty(t, e.r.calls)
+
+	// A config that does not involve the kubelet is not held up by it.
+	second := e.publish(quayHosts)
+	e.setDesired(second)
+	require.NoError(t, e.reconcile())
+	e.assertDone(second)
+
+	// Registering the service is enough; the next retry applies the config.
+	delete(e.r.missing, "kubelet")
 	e.setDesired(first)
 	require.NoError(t, e.reconcile())
 	e.assertDone(first)
+	assert.Equal(t, []string{"kubelet"}, e.r.calls)
 }
 
 func TestDriftDegradesUntilFixedOrForced(t *testing.T) {

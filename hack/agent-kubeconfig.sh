@@ -19,7 +19,7 @@ for _ in $(seq 30); do
 	[ -n "$token" ] && break
 	sleep 1
 done
-[ -n "${token:-}" ] || { echo "token was not populated for secret $ns/$secret (apply manifests/ first)" >&2; exit 1; }
+[ -n "${token:-}" ] || { echo "token was not populated for secret $ns/$secret (run make deploy first)" >&2; exit 1; }
 
 ca=$(oc get secret -n "$ns" "$secret" -o jsonpath='{.data.ca\.crt}')
 server=$(oc whoami --show-server)

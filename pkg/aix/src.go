@@ -28,7 +28,7 @@ const (
 )
 
 // ErrSubsystemNotFound is returned when SRC has no definition for a subsystem.
-var ErrSubsystemNotFound = errors.New("SRC subsystem is not defined (see mkssys)")
+var ErrSubsystemNotFound = errors.New("SRC subsystem is not defined; containerd and kubelet are registered by hack/aix/install-containerd.sh and install-kubelet.sh")
 
 // SubsystemStatus is one row of `lssrc -s <name>`.
 type SubsystemStatus struct {
@@ -88,11 +88,15 @@ type SRC struct {
 	StopTimeout time.Duration
 	// StartTimeout is how long a subsystem may take to become active.
 	StartTimeout time.Duration
+	// SettleTime is how long a started subsystem must stay active, under the
+	// same PID, to count as started. SRC reports a daemon active as soon as
+	// it is forked, also one that exits at once over a bad configuration.
+	SettleTime time.Duration
 }
 
 // NewSRC returns an SRC with defaults suitable for node services.
 func NewSRC(r Runner) *SRC {
-	return &SRC{Runner: r, PollInterval: time.Second, StopTimeout: 90 * time.Second, StartTimeout: 60 * time.Second}
+	return &SRC{Runner: r, PollInterval: time.Second, StopTimeout: 90 * time.Second, StartTimeout: 60 * time.Second, SettleTime: 10 * time.Second}
 }
 
 // Status returns the current status of a subsystem.
@@ -110,7 +114,14 @@ func (s *SRC) Status(ctx context.Context, name string) (SubsystemStatus, error) 
 	return ParseLssrc(out)
 }
 
-// Start starts a subsystem and waits until SRC reports it active.
+// Check returns an error unless SRC has a definition for the subsystem.
+func (s *SRC) Check(ctx context.Context, name string) error {
+	_, err := s.Status(ctx, name)
+	return err
+}
+
+// Start starts a subsystem and waits until SRC reports it active and it has
+// stayed so for SettleTime.
 func (s *SRC) Start(ctx context.Context, name string) error {
 	st, err := s.Status(ctx, name)
 	if err != nil {
@@ -122,7 +133,28 @@ func (s *SRC) Start(ctx context.Context, name string) error {
 	if out, err := s.Runner.Run(ctx, CmdStartsrc, "-s", name); err != nil && !hasMessageCode(out, msgSubsystemActive) {
 		return fmt.Errorf("starting SRC subsystem %s: %w", name, err)
 	}
-	return s.waitFor(ctx, name, s.StartTimeout, func(st SubsystemStatus) bool { return st.State == StateActive })
+	var started SubsystemStatus
+	if err := s.waitFor(ctx, name, s.StartTimeout, func(st SubsystemStatus) bool {
+		started = st
+		return st.State == StateActive
+	}); err != nil {
+		return err
+	}
+	for waited := time.Duration(0); waited < s.SettleTime; waited += s.PollInterval {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(s.PollInterval):
+		}
+		st, err := s.Status(ctx, name)
+		if err != nil {
+			return err
+		}
+		if st.State != StateActive || st.PID != started.PID {
+			return fmt.Errorf("SRC subsystem %s exited right after it was started; see its log", name)
+		}
+	}
+	return nil
 }
 
 // Stop stops a subsystem, escalating to a forced stop (stopsrc -f) if a normal
@@ -156,32 +188,6 @@ func (s *SRC) Restart(ctx context.Context, name string) error {
 		return err
 	}
 	return s.Start(ctx, name)
-}
-
-// Reload asks a running subsystem to re-read its configuration. Socket and
-// message subsystems are sent `refresh`; subsystems that only support signal
-// communication reject refresh, so they are sent SIGHUP directly, which is the
-// usual daemon convention and what systemd's ExecReload does for most units.
-func (s *SRC) Reload(ctx context.Context, name string) error {
-	st, err := s.Status(ctx, name)
-	if err != nil {
-		return err
-	}
-	if st.State != StateActive {
-		return fmt.Errorf("cannot reload SRC subsystem %s: it is %s", name, st.State)
-	}
-	out, refreshErr := s.Runner.Run(ctx, CmdRefresh, "-s", name)
-	if refreshErr == nil {
-		return nil
-	}
-	if st.PID <= 0 {
-		return fmt.Errorf("refreshing SRC subsystem %s: %w (and no PID to signal): %s", name, refreshErr, strings.TrimSpace(string(out)))
-	}
-	klog.Infof("refresh not supported by SRC subsystem %s, sending SIGHUP to PID %d", name, st.PID)
-	if _, err := s.Runner.Run(ctx, CmdKill, "-HUP", strconv.Itoa(st.PID)); err != nil {
-		return fmt.Errorf("sending SIGHUP to SRC subsystem %s (PID %d): %w", name, st.PID, err)
-	}
-	return nil
 }
 
 func (s *SRC) waitFor(ctx context.Context, name string, timeout time.Duration, done func(SubsystemStatus) bool) error {

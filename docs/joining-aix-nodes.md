@@ -6,20 +6,28 @@ bring-your-own-host Windows node with WMCO. Nothing in OpenShift is patched,
 overridden or set to `Unmanaged`. What gets installed is listed in
 [openshift-compatibility.md](openshift-compatibility.md).
 
-> Status: every piece below is unit tested and cross-built for AIX. The
-> procedure as a whole has not yet run end to end against a live cluster.
-> Items marked **(verify)** are AIX or cluster behaviour still to be
-> confirmed on real hardware.
+> **Never run on OpenShift.** On 2027-01-01 an AIX 7.2 TL4 node (in an
+> emulator) joined a Kubernetes 1.36.4 cluster with this procedure, step by step,
+> and ran pods, with AMCO, the custom resource definitions of OpenShift and the
+> AIX kubelet 5.0. That cluster was made with kind, not OpenShift. Not covered,
+> because they were missing or had stand-ins: OpenShift's own operators, SCC
+> admission, OVN-Kubernetes, the service CA, the DNS operator, the internal image
+> registry and Routes. Nor have AIX 7.3 or POWER hardware been tried.
+>
+> What was run there is listed in
+> [openshift-compatibility.md](openshift-compatibility.md#what-has-been-run).
 
 ## Supported versions
 
-| OpenShift | Kubernetes | AIX kubelet branch (reuna-labs/kubernetes-aix) |
+| OpenShift | Kubernetes | AIX kubelet branch (reuna-labs-oss/kubernetes-aix) |
 |---|---|---|
-| 5.0 | 1.36 | `aix-port-5.0` |
+| 5.0 | 1.36 | `aix-port-5.0-secctx` |
 | 4.20 (EUS) | 1.33 | `aix-port-4.20` |
 
-(The branch names above are the ones the kubelet port will be published
-under.)
+Do not use `aix-port-5.0`: it is an earlier state of the 5.0 port. Its kubelet
+does not pass the pod's security context to the runtime, so containers run as
+root, and does not refuse pods that are not AIX pods. It also has no build
+script.
 
 The AIX kubelet must never be newer than the API server. OpenShift's
 kube-apiserver-operator includes AIX nodes in its kubelet version-skew check,
@@ -35,21 +43,34 @@ AIX: 7.2 or later (the agent checks `oslevel -s` and refuses to start on older l
 
 - Network: the AIX LPAR reaches the API server's internal endpoint
   (`api-int`, port 6443) and the Linux nodes' InternalIPs. The control plane
-  reaches the AIX node on 10250 (logs, exec, metrics).
-- On the AIX node: containerd-aix installed as the SRC subsystem `containerd`.
-  Its `/etc/containerd/config.toml` must contain
-  `imports = ["/etc/containerd/conf.d/*.toml"]`.
-- Binaries: `amco-agent` (`make agent-aix`) and the AIX `kubelet`. Build the
+  reaches the AIX node on 10250 (logs, exec, port-forward, metrics).
+- Binaries: `amco-agent` (`make agent-aix`), containerd-aix (`containerd` and
+  `containerd-shim-wpar-v1`) and the AIX `kubelet`. Build the
   kubelet from the branch for your OpenShift version, from a clean tree, with
   `./openshift-hack/build-aix-kubelet.sh`. The script stamps the release
   version (`v1.33.13`, `v1.36.6`) that OpenShift's skew check reads. Branch
   4.20 needs Go 1.24 or later.
 
+- Space: the file systems of a new AIX are too small. The programs need about
+  400 MB in `/opt`. Images, containers and logs are in `/var`; give it 3 GB more, or
+  make a file system for `/var/lib/containerd`.
+
 ## 1. Install AMCO (once per cluster)
 
+No AMCO image is published. Build one, push it to a registry that the cluster
+can pull from, and install AMCO with it:
+
 ```
-oc apply -f manifests/
+make image  IMAGE=registry.example.com/me/amco:v1
+podman push       registry.example.com/me/amco:v1
+make deploy IMAGE=registry.example.com/me/amco:v1
 ```
+
+`make deploy` applies the manifests with your image in both Deployments (the
+operator and the service gateway) and refuses to run without one. Do not use
+`oc apply -f manifests/`: the files there carry `AMCO_IMAGE_NOT_SET`, and the
+pods would stay in `InvalidImageName`. `make manifests IMAGE=...` only writes the
+finished files, to `_output/manifests`.
 
 This creates the operator, the AIX pool, the AIX RuntimeClasses, the
 `aix-restricted` SCC and the `aix-pods` admission policy. Check that the
@@ -78,13 +99,26 @@ hack/node-bootstrap-kubeconfig.sh > bootstrap-kubeconfig
 hack/rendered-config.sh aix       > rendered.json
 ```
 
-Copy these three files, `amco-agent`, `kubelet` and the `hack/aix/*.sh`
-scripts to the node. The two kubeconfigs are credentials: copy them over
+Copy these three files, `amco-agent`, `kubelet`, a directory `containerd-aix`
+with the containerd binaries, and the `hack/aix/*.sh` scripts to the node. The two kubeconfigs are credentials: copy them over
 SSH and delete the local copies.
 
 ## 4. On the AIX node (as root)
 
+AMCO restarts containerd and the kubelet through SRC under the names
+`containerd` and `kubelet`, which these scripts register. If one of them is not
+registered, for example because containerd was started by hand, the agent
+changes nothing and reports the node `Degraded`.
+
 ```
+# containerd-aix (SRC subsystem containerd).
+./install-containerd.sh -d ./containerd-aix
+
+# For aix-wpar pods: the template from which containerd makes WPARs, from
+# contrib/aix in the containerd-aix repository. Without it, a WPAR takes longer
+# than the kubelet waits. Repeat this after each update of AIX.
+./build-wpar-template.sh -p rootvg:4G
+
 # The node agent (SRC subsystem amco-agent).
 ./install-agent.sh -b ./amco-agent -k ./agent-kubeconfig
 
@@ -112,6 +146,18 @@ pool's configuration and the cluster pull secret
 (`/var/lib/kubelet/config.json`), and from then on it follows every change to
 the cluster's CAs, mirrors, KubeletConfig and ContainerRuntimeConfig, as RHCOS
 nodes do.
+
+A `KubeletConfig` or `ContainerRuntimeConfig` applies to AIX nodes if its
+`machineConfigPoolSelector` matches the labels of the `AIXConfigPool`, not those
+of a `MachineConfigPool`:
+
+```yaml
+  machineConfigPoolSelector:
+    matchLabels: {pools.amco.reuna-labs.io/aix: ""}
+```
+
+What the cluster asks for and AIX nodes cannot do, such as some mirrors, is listed
+in the `status.warnings` of the pool.
 
 Then install the service proxy, which needs the kubelet's client
 certificate, so only after the node has joined. It makes ClusterIP Services
@@ -154,23 +200,45 @@ spec:
     metadata: {labels: {app: my-app}}
     spec:
       serviceAccountName: my-app
-      runtimeClassName: aix-wpar      # or aix-host
+      runtimeClassName: aix-host
       hostNetwork: true               # required: no AIX pod network yet
+      dnsPolicy: ClusterFirstWithHostNet   # to resolve the names of Services
+      securityContext:
+        runAsGroup: 1000680000        # not 0; see below
       containers:
       - name: app
+        # An image for aix/ppc64. It listens on port 9080 of the node itself.
         image: image-registry.openshift-image-registry.svc:5000/my-project/my-app:aix
         ports: [{containerPort: 9080}]
+        resources:
+          requests: {cpu: 500m, memory: 512Mi}   # no limits; see below
 ```
+
+The pod uses the node's network, so two pods on one node cannot use the same
+port: with more than one replica, or a rolling update on a single node, the
+second pod stays `Pending`. Set `strategy: {type: Recreate}` for a single node.
 
 The RuntimeClass places the pod on an AIX node and tolerates the taint. A
 normal `Service` and `Route` in front of it work unchanged: OVN load-balances
 from Linux nodes to the AIX node's IP. To call cluster Services from the AIX
 side, see [service-gateway.md](service-gateway.md).
 
-With `aix-host`, also set `securityContext.runAsGroup` to a non-zero gid. The
+This is for `aix-host` only. A container in the `aix-wpar` class has no network
+that can be reached, not even from its own node, so use that class only for work
+that needs none. It does allow CPU and memory limits.
+
+With `aix-host`, leave out the limits: the runtime cannot enforce them there, and
+the `aix-pods` policy refuses them. A `LimitRange` in the namespace adds limits
+by itself, so such a namespace cannot run `aix-host` pods. Always set
+`securityContext.runAsGroup` to a non-zero gid. The
 first gid of the namespace's `openshift.io/sa.scc.supplemental-groups`
 annotation is a good choice. Under `aix-host`, gid 0 would be AIX's `system`
 group on the host.
+
+What an AIX pod may not ask for is listed at the top of
+[manifests/12-aix-pod-admission-policy.yaml](../manifests/12-aix-pod-admission-policy.yaml).
+Logs, `oc exec`, `oc port-forward` and metrics need more than the join; see
+[openshift-compatibility.md](openshift-compatibility.md#gaps-on-the-aix-side-ours-to-close).
 
 ## Removing a node
 
@@ -180,7 +248,7 @@ oc delete node aixprod01
 oc -n aix-machine-config-operator patch configmap aix-instances --type json \
   -p '[{"op":"remove","path":"/data/aixprod01"}]'
 # on the node:
-./install-kubelet.sh -u; ./install-agent.sh -u
+./install-service-proxy.sh -u; ./install-kubelet.sh -u; ./install-agent.sh -u; ./install-containerd.sh -u
 ```
 
 Deleting the Node object is also how a node re-joins after losing its

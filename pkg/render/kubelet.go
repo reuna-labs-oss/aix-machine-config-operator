@@ -55,8 +55,8 @@ func baseKubeletConfig(cc *mcfgv1.ControllerConfig) *kubeletconfigv1beta1.Kubele
 	}
 }
 
-// validateForAIX rejects KubeletConfiguration settings that need cgroups or
-// systemd and so cannot work on AIX, in addition to the fields the MCO itself
+// validateForAIX rejects KubeletConfiguration settings that need cgroups,
+// systemd or logind and so cannot work on AIX, in addition to the fields the MCO itself
 // forbids (upstream.ValidateUserKubeletConfig).
 func validateForAIX(kc *mcfgv1.KubeletConfig, cfg *kubeletconfigv1beta1.KubeletConfiguration) error {
 	bad := func(field string) error {
@@ -79,6 +79,9 @@ func validateForAIX(kc *mcfgv1.KubeletConfig, cfg *kubeletconfigv1beta1.KubeletC
 		return bad("memoryManagerPolicy")
 	case cfg.TopologyManagerPolicy != "" && cfg.TopologyManagerPolicy != "none":
 		return bad("topologyManagerPolicy")
+	case cfg.ShutdownGracePeriod.Duration != 0, cfg.ShutdownGracePeriodCriticalPods.Duration != 0, len(cfg.ShutdownGracePeriodByPodPriority) > 0:
+		return fmt.Errorf("KubeletConfig %s: graceful node shutdown (shutdownGracePeriod, shutdownGracePeriodCriticalPods, shutdownGracePeriodByPodPriority) "+
+			"cannot be set on AIX nodes: the AIX kubelet does not notice a shutdown, so drain the node before one", kc.Name)
 	case cfg.ContainerRuntimeEndpoint != "" && cfg.ContainerRuntimeEndpoint != ContainerdEndpoint:
 		return fmt.Errorf("KubeletConfig %s: containerRuntimeEndpoint is managed by AMCO (%s)", kc.Name, ContainerdEndpoint)
 	}

@@ -19,12 +19,20 @@ type OSLevel struct {
 
 var oslevelRE = regexp.MustCompile(`^(\d)(\d)00-(\d{2})-(\d{2})-(\d{4})$`)
 
-// ParseOSLevel parses `oslevel -s` output.
+// ParseOSLevel parses `oslevel -s` output. oslevel also queries the RPM
+// database, and prints that database's errors before the level if it is
+// damaged, so lines that are not a level are ignored.
 func ParseOSLevel(out []byte) (OSLevel, error) {
-	raw := strings.TrimSpace(string(out))
-	m := oslevelRE.FindStringSubmatch(raw)
+	var raw string
+	var m []string
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if match := oslevelRE.FindStringSubmatch(line); match != nil {
+			raw, m = line, match
+		}
+	}
 	if m == nil {
-		return OSLevel{}, fmt.Errorf("unexpected oslevel -s output %q", raw)
+		return OSLevel{}, fmt.Errorf("unexpected oslevel -s output %q", strings.TrimSpace(string(out)))
 	}
 	lvl := OSLevel{Raw: raw, Version: m[1] + "." + m[2], TL: m[3], SP: m[4], BuildDate: m[5]}
 	lvl.MajorMinor = [2]int{int(m[1][0] - '0'), int(m[2][0] - '0')}

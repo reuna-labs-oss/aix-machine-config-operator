@@ -204,6 +204,14 @@ func TestParseOSLevel(t *testing.T) {
 	require.NoError(t, err)
 	assert.Error(t, old.CheckSupported())
 
+	// As printed by AIX 7.2 with a damaged RPM database.
+	lvl, err = ParseOSLevel([]byte("error: db4 error(22) from dbenv->open: Invalid argument\n" +
+		"error: cannot open Packages database in /opt/freeware/packages\n7200-04-02-2027\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "7200-04-02-2027", lvl.Raw)
+
 	_, err = ParseOSLevel([]byte("7.3.0.0"))
+	assert.Error(t, err)
+	_, err = ParseOSLevel([]byte("error: see 7200-04-02-2027 for details\n"))
 	assert.Error(t, err)
 }

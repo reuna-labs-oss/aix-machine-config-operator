@@ -9,11 +9,12 @@ nodes outside its pools) is what makes this possible.
 
 The findings below come from reading the OpenShift source on `release-4.20`
 and `release-5.0`. Code paths are named so they can be rechecked against later
-releases.
+releases. **They have not been observed on a running cluster: no AIX node has
+joined one yet.**
 
 ## What AMCO adds to the cluster
 
-All of it is additive and removable with `oc delete -f manifests/`.
+All of it is additive (`make deploy`) and removable with `oc delete -f manifests/`.
 
 | Object | Why |
 |---|---|
@@ -52,9 +53,10 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
   out through the Linux node's gateway, so Linux pods, Routes and Ingress reach
   AIX workloads.
 - **Monitoring** scrapes the AIX kubelet like any other (`/metrics`,
-  `/metrics/cadvisor`, `/metrics/probes`). This needs a kubelet-serving
-  certificate, which AMCO approves. The CRI-O scrape is already limited to
-  Linux nodes.
+  `/metrics/cadvisor`, `/metrics/probes`), on port 10250 with a kubelet-serving
+  certificate, which AMCO approves. The kubelet answers, but without CPU and
+  memory figures of the node, pods or containers (see the gaps below). The
+  CRI-O scrape is already limited to Linux nodes.
 - **Cluster configuration** reaches AIX nodes through AMCO and is reapplied
   when it changes: CA rotation, mirrors, KubeletConfig, ContainerRuntimeConfig,
   the TLS profile and the pull secret.
@@ -83,14 +85,24 @@ AIX nodes carry `kubernetes.io/os=aix`, the role `node-role.kubernetes.io/aix`
 
   Fixing this needs node statistics from libperfstat and a containerd-aix
   stats handler.
+- **`oc exec`, `oc rsh` and `oc port-forward`** go through the kubelet's port
+  10250 to containerd-aix, whose support for them is being written. Until it is
+  in the containerd-aix you install, they fail. Exec probes and lifecycle hooks
+  need the same. There is no terminal support: `tty: true` is refused.
+- **Limits only in `aix-wpar`.** CPU and memory limits are enforced by the
+  Workload Manager class of a container's WPAR. `aix-host` cannot enforce them,
+  so they are refused there. Ephemeral-storage limits and `emptyDir` size limits
+  are enforced in neither class and refused in both.
+- **No isolation between `aix-host` pods.** They see each other's and the node's
+  processes and SysV IPC, whatever `hostPID` and `hostIPC` say.
+- **No graceful node shutdown.** The AIX kubelet does not notice that the node is
+  going down, so a `KubeletConfig` that sets it is refused for AIX pools. Drain
+  the node before a shutdown.
 - **No end-to-end run yet.** Every component is unit tested and builds for
-  AIX, but the whole join has not run against a live cluster on AIX
-  hardware.
+  AIX, and parts have run on AIX 7.2 in an emulator, but the whole join has not
+  run against a live cluster, on any AIX.
 
-
-
-None of these blocks running AIX workloads. They limit how first-class AIX
-pods can be.
+## Limits that need changes outside AMCO
 
 - **AIX pods on the pod network.** It would need CNO to accept a "not Linux"
   `no-hostsubnet-nodes` selector without hybrid overlay, and an AIX VXLAN or

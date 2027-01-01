@@ -23,7 +23,7 @@ itself stays unmodified, so AMCO provides the path: the
 ### Gateway (Linux)
 
 `cmd/aix-service-gateway` runs from the operator image
-(`manifests/07-…` to `09-…`). It is exposed by the `NodePort` Service
+(`manifests/13-…` to `15-…`). It is exposed by the `NodePort` Service
 `aix-service-gateway`, because AIX nodes can reach Linux nodes' InternalIPs on
 the machine network but nothing inside the cluster network.
 

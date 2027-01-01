@@ -275,6 +275,45 @@ func TestRolloutDrainsOneNodeAtATime(t *testing.T) {
 	assert.Equal(t, metav1.ConditionFalse, cond(p, amcov1alpha1.ConditionDegraded).Status)
 }
 
+func (h *harness) setReady(name string, ready corev1.ConditionStatus) {
+	n := h.node(name)
+	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: ready}}
+	_, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{})
+	require.NoError(h.t, err)
+	h.refresh()
+}
+
+func TestUpdateIsNotFinishedUntilTheNodeIsReady(t *testing.T) {
+	h := newHarness(t, aixNode("aix1"), aixNode("aix2"))
+	h.addPool(defaultPool())
+	h.sync("aix")
+
+	// The agent is done, but the kubelet it restarted does not come back.
+	h.setReady("aix1", corev1.ConditionUnknown)
+	h.agentApplies("aix1")
+	h.sync("aix")
+	assert.True(t, h.node("aix1").Spec.Unschedulable, "stays cordoned")
+	assert.Empty(t, nodestate.Desired(h.node("aix2")), "the rollout does not go on")
+
+	h.setReady("aix1", corev1.ConditionTrue)
+	h.sync("aix")
+	assert.False(t, h.node("aix1").Spec.Unschedulable)
+	h.agentApplies("aix2")
+	h.setReady("aix2", corev1.ConditionFalse)
+	h.sync("aix")
+	p := h.pool("aix")
+	assert.Equal(t, int32(2), p.Status.UpdatedMachineCount)
+	c := cond(p, amcov1alpha1.ConditionUpdated)
+	assert.Equal(t, metav1.ConditionFalse, c.Status)
+	assert.Equal(t, "NodesNotReady", c.Reason)
+	assert.Contains(t, c.Message, "aix2")
+	assert.NotContains(t, c.Message, "aix1")
+
+	h.setReady("aix2", corev1.ConditionTrue)
+	h.sync("aix")
+	assert.Equal(t, metav1.ConditionTrue, cond(h.pool("aix"), amcov1alpha1.ConditionUpdated).Status)
+}
+
 func updateAll(h *harness, pool string, nodes ...string) {
 	for i := 0; i < 2*len(nodes)+2; i++ {
 		h.sync(pool)

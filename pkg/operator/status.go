@@ -25,12 +25,14 @@ func (o *Operator) computeStatus(st *poolSync) amcov1alpha1.AIXConfigPoolStatus 
 	status.MachineCount = int32(len(st.nodes))
 	status.UpdatedMachineCount, status.ReadyMachineCount, status.UnavailableMachineCount, status.DegradedMachineCount = 0, 0, 0, 0
 
-	var degraded []string
+	var degraded, notReady []string
 	for _, n := range st.nodes {
 		updated := nodestate.IsDone(n, st.target)
 		if updated {
 			status.UpdatedMachineCount++
-			if nodestate.IsReady(n) && !n.Spec.Unschedulable {
+			if !nodestate.IsReady(n) {
+				notReady = append(notReady, n.Name)
+			} else if !n.Spec.Unschedulable {
 				status.ReadyMachineCount++
 			}
 		}
@@ -87,6 +89,13 @@ func (o *Operator) computeStatus(st *poolSync) amcov1alpha1.AIXConfigPoolStatus 
 
 	all := st.target != "" && status.UpdatedMachineCount == status.MachineCount
 	switch {
+	case all && len(notReady) > 0:
+		// See finishedCordon: a node whose kubelet did not come back has not
+		// finished its update.
+		sort.Strings(notReady)
+		msg := fmt.Sprintf("All nodes run %s, but these are not Ready: %s", st.target, strings.Join(notReady, ", "))
+		set(amcov1alpha1.ConditionUpdated, false, "NodesNotReady", msg)
+		set(amcov1alpha1.ConditionUpdating, true, "NodesNotReady", msg)
 	case all:
 		msg := fmt.Sprintf("All nodes are updated with %s", st.target)
 		set(amcov1alpha1.ConditionUpdated, true, "AllNodesUpdated", msg)

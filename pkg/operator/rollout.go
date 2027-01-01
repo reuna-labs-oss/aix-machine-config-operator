@@ -54,10 +54,14 @@ func (o *Operator) draining(node string) bool {
 // finishedCordon reports whether AMCO cordoned node for the config it now
 // runs, i.e. the update it was cordoned for is complete. While a drain is
 // running or being retried the node is still on its old config (desired is
-// not yet cordonedFor), so it stays cordoned.
+// not yet cordonedFor), so it stays cordoned. It also stays cordoned until the
+// kubelet, which the update may have restarted, reports it Ready. The MCO
+// needs no such check: a kubelet change reboots RHCOS, and its daemon is a pod,
+// so it reports Done only once the kubelet runs pods again. The amco-agent
+// runs without the kubelet.
 func (o *Operator) finishedCordon(n *corev1.Node) bool {
 	cordonedFor := n.Annotations[nodestate.CordonedByAnnotation]
-	return cordonedFor != "" && cordonedFor == nodestate.Desired(n) && nodestate.IsDone(n, cordonedFor) && !o.draining(n.Name)
+	return cordonedFor != "" && cordonedFor == nodestate.Desired(n) && nodestate.IsDone(n, cordonedFor) && nodestate.IsReady(n) && !o.draining(n.Name)
 }
 
 // uncordon lifts a cordon AMCO made and forgets it.

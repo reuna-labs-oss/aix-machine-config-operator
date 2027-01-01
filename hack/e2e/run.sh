@@ -103,9 +103,8 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
 fi
 oc apply -f manifests/01-crd.yaml >/dev/null
 oc wait --for condition=established --timeout=60s crd/aixconfigpools.amco.reuna-labs.io >/dev/null
-if out=$(oc apply -f manifests/ 2>&1); then ok "all manifests apply"; else bad "all manifests apply" "$out"; fi
-oc -n "$NS" set image deploy/aix-machine-config-operator "*=$IMG" >/dev/null
-oc -n "$NS" set image deploy/aix-service-gateway "*=$IMG" >/dev/null
+make manifests IMAGE="$IMG" >/dev/null || die "make manifests failed"
+if out=$(oc apply -f _output/manifests 2>&1); then ok "all manifests apply"; else bad "all manifests apply" "$out"; fi
 if oc -n "$NS" rollout status deploy/aix-machine-config-operator --timeout=180s >/dev/null; then ok "operator rolls out"; else bad "operator rolls out" "$(oc -n "$NS" logs deploy/aix-machine-config-operator --tail=20 2>&1)"; fi
 
 # ---------------------------------------------------------------------------
@@ -234,6 +233,17 @@ expect_approved "client certificate renewal by the node is approved" "$cr"
 
 # ---------------------------------------------------------------------------
 step "rollout (real amco-agent, scratch root)"
+# Nobody else posts the node's status; AMCO finishes an update only when the
+# node is Ready.
+heartbeat() {
+	while :; do
+		oc --kubeconfig "$WORK/node.kubeconfig" patch node "$NODE" --subresource=status -p \
+			'{"status":{"conditions":[{"type":"Ready","status":"True","reason":"AMCOe2e","message":"posted by hack/e2e/run.sh","lastHeartbeatTime":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}]}}' >/dev/null 2>&1
+		sleep 10
+	done
+}
+heartbeat &
+bg+=($!)
 hack/agent-kubeconfig.sh >"$WORK/agent.kubeconfig" 2>"$WORK/err" || bad "agent kubeconfig" "$(cat "$WORK/err")"
 go build -o "$WORK/amco-agent" ./cmd/amco-agent || die "agent build failed"
 mkdir -p "$WORK/root"
@@ -305,6 +315,9 @@ expect_deny "Linux pod cannot use the aix-restricted host network" "$(pod linuxh
 expect_deny "AIX pod without hostNetwork is refused" "$(pod nohn aix-wpar false)" "hostNetwork"
 expect_deny "aix-host pod without runAsGroup is refused" "$(pod host1 aix-host true)" "runAsGroup"
 expect_admit "aix-host pod with runAsGroup is admitted" "$(pod host2 aix-host true '{}' '{"runAsGroup": 5000}')" aix-restricted
+limited() { jq '.spec.containers[0].resources.limits = {cpu: "1", memory: "1Gi"}' <<<"$1"; }
+expect_admit "aix-wpar pod with CPU and memory limits is admitted" "$(limited "$(pod lim1 aix-wpar true)")" aix-restricted
+expect_deny "aix-host pod with CPU and memory limits is refused" "$(limited "$(pod lim2 aix-host true '{}' '{"runAsGroup": 5000}')")" "CPU and memory limits"
 expect_deny "privileged AIX pod is refused" "$(pod priv aix-wpar true '{"privileged": true}')" "rivileged"
 expect_admit "ordinary Linux pod is unaffected" "$(pod linux "" false)" restricted-v2
 

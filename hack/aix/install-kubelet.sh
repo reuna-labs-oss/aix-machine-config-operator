@@ -26,6 +26,8 @@ CERT_DIR=/var/lib/kubelet/pki
 LOG=/var/log/kubelet.log
 SUBSYS=kubelet
 GROUP=kubernetes
+# Seconds to stop in before it is killed.
+STOP_TIMEOUT=60
 
 binary=""
 bootstrap=""
@@ -44,17 +46,40 @@ while getopts "b:k:i:n:u" opt; do
 done
 shift $((OPTIND - 1))
 [ "${1:-}" = "--" ] && shift
-extra="$*"
+# "$*" without arguments is an error under set -u in AIX's ksh.
+extra=""
+[ $# -eq 0 ] || extra="$*"
 
 if [ "$(uname -s)" != "AIX" ]; then
 	echo "this script must run on the AIX node" >&2
 	exit 1
 fi
 
-if [ $uninstall -eq 1 ]; then
+# Stop and delete the subsystem. rmssys accepts one that is still stopping, but
+# then SRC does not start its successor (and startsrc exits with 0), so wait.
+remove_subsystem() {
+	lssrc -s $SUBSYS >/dev/null 2>&1 || return 0
 	stopsrc -s $SUBSYS >/dev/null 2>&1 || true
+	i=0
+	until lssrc -s $SUBSYS | grep inoperative >/dev/null; do
+		[ $i -eq $STOP_TIMEOUT ] && stopsrc -f -s $SUBSYS >/dev/null 2>&1
+		[ $i -lt $((STOP_TIMEOUT + 30)) ] || { echo "$SUBSYS does not stop" >&2; exit 1; }
+		sleep 1
+		i=$((i + 1))
+	done
+	rmssys -s $SUBSYS
+}
+
+start_subsystem() {
+	startsrc -s $SUBSYS
+	sleep 3
+	lssrc -s $SUBSYS
+	lssrc -s $SUBSYS | grep active >/dev/null || { echo "$SUBSYS did not stay up; see $LOG" >&2; exit 1; }
+}
+
+if [ $uninstall -eq 1 ]; then
 	rmitab $SUBSYS >/dev/null 2>&1 || true
-	rmssys -s $SUBSYS >/dev/null 2>&1 || true
+	remove_subsystem
 	echo "removed SRC subsystem $SUBSYS and its inittab entry ($BIN and its files left in place)"
 	exit 0
 fi
@@ -74,12 +99,12 @@ args="--config=$CONF --bootstrap-kubeconfig=$BOOTSTRAP --kubeconfig=$KUBECONFIG_
 [ -n "$extra" ] && args="$args $extra"
 
 #   -S -n 15 -f 9   SIGTERM to stop, SIGKILL to force
-#   -w 60           a minute to shut down before SIGKILL
+#   -w              a minute to shut down before SIGKILL
 #   -R              restart on abnormal exit
 #   -Q              single instance
-lssrc -s $SUBSYS >/dev/null 2>&1 && { stopsrc -s $SUBSYS >/dev/null 2>&1 || true; rmssys -s $SUBSYS; }
+remove_subsystem
 mkssys -s $SUBSYS -G $GROUP -p $BIN -a "$args" -u 0 \
-	-S -n 15 -f 9 -w 60 -R -Q \
+	-S -n 15 -f 9 -w $STOP_TIMEOUT -R -Q \
 	-i /dev/null -o $LOG -e $LOG
 
 # Start at boot once TCP/IP is up, after containerd's entry if it has one.
@@ -92,6 +117,6 @@ else
 	mkitab -i $after "$entry"
 fi
 
-startsrc -s $SUBSYS
+start_subsystem
 echo "kubelet registered as SRC subsystem $SUBSYS for node $node ($ip); log: $LOG"
 echo "watch it join with: oc get csr -w ; oc get node $node"

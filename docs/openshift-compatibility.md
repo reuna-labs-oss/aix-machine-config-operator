@@ -140,7 +140,29 @@ operators:
 - The list above, except for the pull through a mirror, `oc logs --previous`, restarts of
   containerd under running pods, and power cuts.
 
-Both runs can be repeated with the scripts in
+On 2027-01-02, with the AIX machine in the emulator on a 4 GB virtual machine in Google
+Cloud, as a node of a GKE 1.36.6 cluster. That cluster has no OpenShift API server or
+operators, except for the genuine machine-config-operator of OKD 5.0 with its custom
+resources:
+
+- Joining, Services in both directions, DNS, `oc exec`, `oc logs -f`, `oc cp`,
+  `oc port-forward` and node metrics, through the tunnel of a managed control plane.
+- AMCO next to the genuine MCO. The MCO left the AIX node and AMCO's pool alone. It marked
+  a `KubeletConfig` for AIX as `Failure`, and AMCO applied it all the same.
+- The virtual machine hung, for lack of memory, in the middle of a change of
+  configuration. The node was gone for 16 minutes, GKE kept its Node object, and it came
+  back with its identity. The agent did not: `oslevel` took longer than its limit of a
+  minute, and SRC gave up on it after a few starts. Since then the agent waits for
+  `oslevel`; with that the change went on.
+- Not there: a pod in `aix-wpar`. It did not start within 15 minutes on that small machine.
+  The admission policy was bound to the namespaces of the test only.
+
+On GKE a node must be a virtual machine of the cluster's project with the same name, and
+have its address. GKE's controller then approves serving certificates by itself. It also
+adds the external address to the Node every five minutes, which the kubelet removes again.
+When the virtual machine is deleted, GKE deletes the Node within a minute.
+
+The runs can be repeated with the scripts in
 [aixshift](https://github.com/reuna-labs-oss/aixshift/tree/main/lab).
 
 A full OpenShift cluster was not there: its operators, OVN-Kubernetes, the internal

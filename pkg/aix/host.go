@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
+
+	"k8s.io/klog/v2"
 )
 
 // OSLevel is the parsed output of `oslevel -s`, e.g. 7300-02-01-2346.
@@ -46,6 +49,31 @@ func GetOSLevel(ctx context.Context, r Runner) (OSLevel, error) {
 		return OSLevel{}, err
 	}
 	return ParseOSLevel(out)
+}
+
+// WaitOSLevel runs `oslevel -s` until it succeeds or ctx is done, with a limit
+// for each attempt and a pause after it. oslevel reads the databases of all
+// installed software: on a busy node, such as one that starts after a crash, it
+// can take minutes. An agent that gave up then would be restarted by SRC only a
+// few times, and the node would get no configuration any more.
+func WaitOSLevel(ctx context.Context, r Runner, limit, pause time.Duration) (OSLevel, error) {
+	for {
+		attempt, cancel := context.WithTimeout(ctx, limit)
+		lvl, err := GetOSLevel(attempt, r)
+		cancel()
+		if err == nil {
+			return lvl, nil
+		}
+		if ctx.Err() != nil {
+			return OSLevel{}, ctx.Err()
+		}
+		klog.Errorf("finding the AIX level, will try again: %v", err)
+		select {
+		case <-ctx.Done():
+			return OSLevel{}, ctx.Err()
+		case <-time.After(pause):
+		}
+	}
 }
 
 // MinimumSupportedOSLevel is the oldest AIX release Go supports.

@@ -215,3 +215,31 @@ func TestParseOSLevel(t *testing.T) {
 	_, err = ParseOSLevel([]byte("error: see 7200-04-02-2027 for details\n"))
 	assert.Error(t, err)
 }
+
+// slowRunner is oslevel on a busy node: it takes longer than the limit at first.
+type slowRunner struct {
+	Runner
+	slow, calls int
+}
+
+func (s *slowRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	s.calls++
+	if s.calls <= s.slow {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return []byte("7200-04-02-2027\n"), nil
+}
+
+func TestWaitOSLevel(t *testing.T) {
+	r := &slowRunner{slow: 2}
+	lvl, err := WaitOSLevel(context.Background(), r, 10*time.Millisecond, time.Millisecond)
+	if err != nil || lvl.Raw != "7200-04-02-2027" || r.calls != 3 {
+		t.Errorf("got %+v, %v after %d calls, want the level after 3", lvl, err, r.calls)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := WaitOSLevel(ctx, &slowRunner{slow: 1 << 30}, 10*time.Millisecond, time.Millisecond); err == nil {
+		t.Error("no error although ctx ended")
+	}
+}

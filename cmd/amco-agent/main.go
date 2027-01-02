@@ -122,10 +122,10 @@ func run(args []string) error {
 		return err
 	}
 	info := map[string]string{nodestate.AgentVersionAnnotation: version.Version}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
 	if runtime.GOOS == "aix" {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		lvl, err := aix.GetOSLevel(ctx, aix.ExecRunner{})
-		cancel()
+		lvl, err := aix.WaitOSLevel(ctx, aix.ExecRunner{}, 5*time.Minute, 10*time.Second)
 		if err != nil {
 			return err
 		}
@@ -134,8 +134,6 @@ func run(args []string) error {
 		}
 		info[nodestate.OSLevelAnnotation] = lvl.Raw
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
 	klog.Infof("amco-agent %s starting for node %s", version.Version, *nodeName)
 	a := &agent.Agent{
 		Host:      agent.Host{Root: c.root},
